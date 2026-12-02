@@ -1,14 +1,9 @@
+This is a fork of Simper2203Forever's original ProgressionLauncher work. A full list of the initial changes of this fork are at the bottom of this page.
+
 # Progression Launcher
 
 Windows, macOS and Linux helper for launching the Progression RimWorld modpack.
 
-[**Download Progression Launcher v0.5.0 for Windows**](https://github.com/Sebo2203/ProgressionLauncher/releases/download/v0.5.0/ProgressionLauncher-v0.5.0.exe)
-
-[**Download for macOS (Apple Silicon or Intel, test builds)**](https://github.com/Sebo2203/ProgressionLauncher/releases/tag/v0.5.0-macos-test)
-
-[**Download for Linux x86_64 (experimental)**](https://github.com/Sebo2203/ProgressionLauncher/releases/tag/v0.5.0-linux-test)
-
-The [download page](https://sebo2203.github.io/ProgressionLauncher/) lists all three platforms. Mac and Linux packages are built and checked on native GitHub runners before publication. See [MAC_TESTER.md](MAC_TESTER.md) and [LINUX_TESTER.md](LINUX_TESTER.md) for tester instructions.
 
 Progression Launcher fetches Progression's live Steam Workshop collections, compares them against your Steam Workshop folder and RimWorld local `Mods` folder, downloads missing items through SteamCMD, writes a backed-up `ModsConfig.xml`, and launches RimWorld through Steam.
 
@@ -218,5 +213,62 @@ bash build_linux.sh
 ```
 
 The build creates `dist/ProgressionLauncher-Linux-v<version>-x86_64-test.tar.gz`. Extract the archive and run `ProgressionLauncher/ProgressionLauncher`. Build on Ubuntu 24.04 for the baseline used by the Linux workflow; other distributions still need validation.
+
+
+## Changes from Original
+
+- Split the mod library into Active Mods, Inactive Mods and Missing Mods. Missing Mods sits under Inactive Mods and shrinks to fit.
+- Mark each mod with a symbol: green check (in Progression), yellow caution (not in Progression), disabled, missing, or Game / DLC. Hover a symbol for its status.
+- Show a Steam or folder icon beside each mod. Mods installed both ways show stacked icons; click to choose which copy loads.
+- Double-click, Enter, Space or drag a mod to move it between Active and Inactive.
+- Filter with symbol chips, collapse the details panel, download straight from the Missing Mods header, and see when the lists are not applied yet.
+- Hide retired uploads and collection entries that Steam reports as deleted.
+- Split the Workshop menu item into Open in Steam and Open in Web Browser.
+- Move Play Frozen, Enable / pin and Disable into Advanced Options.
+- Put Missing Mods above Inactive Mods and the details panel, now with the mod's preview image, on the right.
+- Rename the header buttons to Set active list to Progression (clears all pins and disables) and Look for Progression updates.
+- Clear the search with an x inside the search field.
+- Label pack mods "In Progression" and others "Not in Progression".
+- Check Progression for updates in the background at launch. The button shows a spinner, then "Progression updates found! Click to review".
+- Subscribe or unsubscribe on Steam from the details panel or the right-click menu, using the Steam app you're signed in to.
+- Add Settings: turn the startup Progression check on or off, and put the mod details panel on the left or right.
+- Rename the filter chips to In Progression and Not in Progression.
+- Show only the right-click actions that fit: Make active on inactive mods, Make inactive on active mods, Reset to Progression default only when you changed a mod, and nothing for RimWorld and its DLCs.
+- Add Subscribe on Steam and Unsubscribe and Delete (or Delete for SteamCMD copies) to the right-click menu and the details panel.
+- Show the pack status under the logo: Progression installed, extra mods added, mods turned off, or mods to download. Hover for the full breakdown. PLAY NOW looks as it did before.
+- Move Advanced options, Show activity and Open logs into Settings. Advanced options open in their own window from Settings. Remove Download Missing from Advanced options.
+- Remove the Mod library heading, the entries count, and the Show / Hide details button, so the lists get more room. Apply & sort and undo sit under the lists.
+- Click the slim handle beside the details panel to hide or show it. It replaces the drag-to-resize divider.
+- Hide Missing Mods when nothing is missing. When it shows, it has Subscribe on Steam and Download Local Copy buttons.
+- When mods are missing, PLAY NOW asks whether to subscribe on Steam, download a local copy, or launch anyway. Tick "Don't ask again" to keep the choice; change it later in Settings.
+- Restyle the launcher to match RimWorld's own menus: navy windows, slate buttons with thin grey edges and rounded corners, dark text fields that turn cyan while typing, thin gold scroll bars, RimWorld-style tick and cross check boxes, rounded panels behind the lists and details, and Arial text.
+- Move the pack status under PLAY NOW and spell it out: "Progression pack fully installed!", or how many Progression mods are missing or inactive and how many additional mods are Active. Long messages wrap to a second line.
+- Split Apply & sort into Save (writes ModsConfig.xml) and Sort (sorts the Active list again). Remove the Undo button; Ctrl+Z still undoes.
+- Add a Refresh button at the top right, and refresh the lists automatically when a mod folder appears in or disappears from the Workshop or Mods folder.
+- Start with MOD DETAILS collapsed. It opens when you click a mod, unless you closed it with the handle; the launcher remembers that choice.
+- Put filter buttons above each list, with counts. They filter only the list they sit over, and show just the statuses that list has.
+- Paint the Windows title bar navy to match the launcher (Windows 11; Windows 10 gets a dark title bar), including Settings and dialogs.
+- Missing Mods lists only mods the next launch needs and doesn't have, so Subscribe on Steam and Download Local Copy always work when it shows. Pack mods you turned off or skip for DLC stay in Inactive Mods, marked Not installed.
+- Review a Progression update one mod at a time: Subscribe or Download to Local for each added mod, Unsubscribe and Delete for each removed one, with a spinner while it works and a tick when it's done. Apply all changes does every one and then applies the update; Not now keeps your current lists and load order for a save in progress. The review also has the check-on-launch setting. Clicking Look for Progression updates opens the review instead of changing your lists.
+- Moving a mod between Active and Inactive is now a soft change, separate from Disable. A Progression mod you move to Inactive shows "In Progression · Moved to Inactive"; an extra mod you move to Active shows "Not in Progression · Moved to Active". The new Reset to Progression button beside Active Mods puts moved mods back and keeps your pins and disables. Ctrl+Z undoes it.
+- Right-click a Progression mod and pick Disable to keep it off even after a reset. It shows "Included, but disabled", and Enable turns it back on.
+- Right-click a mod that isn't in Progression and pick Pin to always include, so it keeps loading after Reset to Progression. Unpin stops that.
+- PLAY NOW is green when Progression is fully installed, blue when it is complete with your own changes on top (extra mods, or Progression mods moved to Inactive), and yellow when mods are missing. The status line under it uses the same colours.
+- The version number moved from the header and the window title to the bottom of Settings.
+- Active Mods now sits on the right, with Missing Mods and Inactive Mods on the left.
+- Settings now has tabs: General, File Locations (all the path fields), Homebrew Packs and Advanced. It replaces the Show advanced options checkbox.
+- Add Homebrew Packs: link Steam Workshop collections that replace Progression, add to it, or take mods out of it. Link as many as you like, turn each on or off, change its mode, or unlink it.
+- Mark homebrew mods in the lists with a purple star, and mods a Remove pack took out with a purple minus. The details panel names the pack.
+- Look for Progression updates also checks your homebrew packs. Their changes appear in the review in their own section under the pack's name, with the same per-mod buttons, and nothing changes until you apply.
+- Unsubscribe and Delete now lets Steam remove its own copy of the mod, and only deletes the files itself if Steam hasn't after 20 seconds. Deleting first left Steam thinking the mod was still installed, so Steam rebuilt the mod's empty folders, which showed up in the lists as just a number. Empty leftover folders like that are no longer listed, and the launcher deletes any that Steam rebuilds in the next few minutes.
+- Mark mods you're subscribed to whose Steam copy has no files with a coral refresh arrow ("Needs re-subscribe"). Steam still lists them as installed, so it won't download them again by itself. Right-click > Re-subscribe on Steam (also on the details panel, and used by Subscribe on Steam and PLAY NOW) unsubscribes, waits for Steam to let go of the old copy, subscribes again and asks Steam to download it now.
+- Add Load list from save under the lists. Pick a RimWorld save, and Active Mods then hold the mods that save was played with; the rest move to Inactive. Mods the save used that you don't have can be subscribed on Steam and join Active Mods once downloaded. Ctrl+Z or Reset to Progression puts your list back.
+- Remove Optimize Textures and the bundled todds encoder.
+- Remove Frozen Profiles: Freeze Current Setup, Play Frozen, the profile list and the Frozen Profiles folder setting.
+- Remove the Selected mods buttons from Advanced options (Enable / pin, Disable, Use pack default and Restore pack defaults). Right-click a mod and Reset to Progression cover the same choices.
+- Remove Check Mod Updates. Auto-update on launch still updates SteamCMD copies before PLAY NOW.
+- Remove code nothing used any more: the old quarantine tools, the state and pack filters the chips replaced, and the hidden undo-button state.
+- Use the new Progression logo for the window and exe icon.
+- Settings no longer creeps down and to the right each time you switch tabs.
 
 Run all regression scripts with `python tests/run_smoke.py`. On headless Linux, use `xvfb-run -a python tests/run_smoke.py`. `tests/linux_compat_smoke.py` can also simulate Linux-specific behavior from Windows; that does not replace native testing. GitHub checks now target Windows, both Mac architectures and Linux.
