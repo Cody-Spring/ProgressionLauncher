@@ -4,13 +4,6 @@ This is a fork of Simper2203Forever's original ProgressionLauncher work. A full 
 
 Windows, macOS and Linux helper for launching the Progression RimWorld modpack.
 
-[**Download Progression Launcher v0.5.0 for Windows**](https://github.com/Sebo2203/ProgressionLauncher/releases/download/v0.5.0/ProgressionLauncher-v0.5.0.exe)
-
-[**Download for macOS (Apple Silicon or Intel, test builds)**](https://github.com/Sebo2203/ProgressionLauncher/releases/tag/v0.5.0-macos-test)
-
-[**Download for Linux x86_64 (experimental)**](https://github.com/Sebo2203/ProgressionLauncher/releases/tag/v0.5.0-linux-test)
-
-The [download page](https://sebo2203.github.io/ProgressionLauncher/) lists all three platforms. Mac and Linux packages are built and checked on native GitHub runners before publication. See [MAC_TESTER.md](MAC_TESTER.md) and [LINUX_TESTER.md](LINUX_TESTER.md) for tester instructions.
 
 Progression Launcher fetches Progression's live Steam Workshop collections, compares them against your Steam Workshop folder and RimWorld local `Mods` folder, downloads missing items through SteamCMD, writes a backed-up `ModsConfig.xml`, and launches RimWorld through Steam.
 
