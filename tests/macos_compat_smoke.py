@@ -1,12 +1,10 @@
 import importlib.util
-import json
 import os
 import plistlib
 import shutil
 import sys
 import tempfile
 import types
-import zipfile
 import tarfile
 from pathlib import Path
 
@@ -76,7 +74,6 @@ def main() -> int:
         os.environ.pop("STEAMCMD", None)
         app_data = root / "Library" / "Application Support" / "ProgressionLauncher"
         progressor.app_data_dir = lambda: app_data
-        progressor.configure_frozen_profiles_path(app_data / "frozen_profiles")
 
         steam_root = root / "Library" / "Application Support" / "Steam"
         library = root / "External Steam Library"
@@ -118,52 +115,7 @@ def main() -> int:
 """,
             encoding="utf-8",
         )
-        saves = config.parent.parent / "Saves"
-        saves.mkdir()
-        (saves / "Colony.rws").write_text("save", encoding="utf-8")
-
         assert_true(progressor.rimworld_game_root_from_mods_path(local_mods) == game_app, "Mac .app game root was not detected from Mods path.")
-        assert_true(progressor.rimworld_executable(game_app) == executable, "Mac RimWorld executable was not detected from Info.plist.")
-
-        result = progressor.ScanResult(
-            required={
-                "1111111111": progressor.WorkshopItem("Core", "1111111111", "Progression Mod A"),
-                "2222222222": progressor.WorkshopItem("Core", "2222222222", "Progression Mod B"),
-            },
-            required_order=["1111111111", "2222222222"],
-            installed_ids={"1111111111", "2222222222"},
-            installed_package_ids={
-                "1111111111": "progression.mod.a",
-                "2222222222": "progression.mod.b",
-            },
-            item_paths={"1111111111": mod_a, "2222222222": mod_b},
-            local_steamcmd_ids={"1111111111"},
-            steam_registered_ids={"2222222222"},
-            missing_ids=[],
-            unregistered_ids=[],
-            extra_ids=[],
-            ready_ids=["1111111111", "2222222222"],
-            always_enabled_ids=set(),
-            disabled_ids=set(),
-            workshop_path=workshop,
-            local_mods_path=local_mods,
-            mods_config_path=config,
-        )
-
-        plans = progressor.plan_mod_snapshots(result, ["1111111111", "2222222222"])
-        profile = progressor.create_frozen_profile(
-            result,
-            "Mac Smoke",
-            ["Colony.rws"],
-            plans,
-            lambda _message: None,
-        )
-        manifest = json.loads((profile / "manifest.json").read_text(encoding="utf-8"))
-        assert_true(manifest["game_executable"] == "Contents/MacOS/RimWorldMac", "Frozen profile recorded the wrong Mac executable.")
-        staged = progressor.stage_frozen_profile("Mac Smoke", lambda _message: None)
-        assert_true(staged.executable_path.name == "RimWorldMac", "Frozen stage did not return the Mac executable.")
-        assert_true((profile / "Game" / "Mods" / "1111111111" / "About" / "About.xml").exists(), "Frozen local mod was not linked into Game/Mods.")
-        assert_true((profile / "Game" / "Mods" / "2222222222" / "About" / "About.xml").exists(), "Frozen workshop mod was not linked into Game/Mods.")
 
         steamcmd_root = root / "SteamCMD"
         steamcmd_root.mkdir()
@@ -209,10 +161,8 @@ def main() -> int:
         progressor.subprocess.run = fake_run
         progressor.subprocess.Popen = FakePopen
         assert_true(progressor.rimworld_is_running() is False, "Mac RimWorld running check should be false for empty pgrep output.")
-        progressor.launch_frozen_game(staged.executable_path, staged.user_data_path, lambda _message: None)
-        assert_true(launched_commands and launched_commands[0][0].endswith("RimWorldMac"), "Frozen launch did not call the Mac executable.")
-        assert_true(any(arg.startswith("-savedatafolder=") for arg in launched_commands[0]), "Frozen launch missed -savedatafolder.")
-
+        progressor.open_folder(local_mods)
+        assert_true(launched_commands == [["open", str(local_mods)]], "Mac folders open with open.")
         print("macOS compatibility smoke passed")
         return 0
     finally:
@@ -223,10 +173,7 @@ def main() -> int:
         progressor.sys.platform = original_platform
         os.environ.clear()
         os.environ.update(original_env)
-        try:
-            progressor.remove_tree(root)
-        except Exception:
-            shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

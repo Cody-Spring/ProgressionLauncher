@@ -4,8 +4,8 @@ Choose **arm64** for Apple Silicon (M-series) Macs or **x86_64** for Intel Macs 
 
 These remain test builds. The app is ad-hoc signed, but not Apple-notarized.
 
-Please check path detection, PLAY NOW, pinned local mods, and Optimize Textures. Close RimWorld before optimizing textures. Original PNGs and frozen profiles are preserved.
+Please check path detection, PLAY NOW, and pinned local mods.
 
-Also check the active/inactive lists, Skip DLC options, and undo arrow. Manual mod changes and activity logs should remain available after restarting.
+Also check the active/inactive lists, Skip DLC options, and Ctrl+Z undo. Manual mod changes and activity logs should remain available after restarting.
 
-The build includes the native todds 0.4.1 texture encoder and its license. Report your Mac model, macOS version, and any error from the launcher status panel.
+Report your Mac model, macOS version, and any error from the launcher status panel.

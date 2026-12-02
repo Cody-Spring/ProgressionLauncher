@@ -23,7 +23,6 @@ with tempfile.TemporaryDirectory() as temp:
         assert app.app_data_dir() == home / 'Data/ProgressionLauncher'
         for attr in ('SETTINGS_PATH', 'ALWAYS_ENABLED_PATH', 'DISABLED_MODS_PATH', 'LOCAL_METADATA_CACHE_PATH', 'SORT_CACHE_PATH'):
             setattr(app, attr, root / (attr + '.json'))
-        app.configure_frozen_profiles_path(root / 'Frozen')
         steam = home / 'Data/Steam'
         (steam / 'steamapps').mkdir(parents=True)
         library = root / 'External Library'
@@ -34,26 +33,14 @@ with tempfile.TemporaryDirectory() as temp:
         about = mods / '11111111/About'
         about.mkdir(parents=True)
         (about / 'About.xml').write_text('<ModMetaData><name>Linux Mod</name><packageId>linux.fixture</packageId></ModMetaData>')
-        executable = game / 'RimWorldLinux.x86_64'
-        executable.write_text('#!/bin/sh\nexit 0\n')
-        executable.chmod(0o755)
         workshop = library / 'steamapps/workshop/content/294100'
         workshop.mkdir(parents=True)
         config = home / 'Config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios/Config/ModsConfig.xml'
         config.parent.mkdir(parents=True)
         config.write_text('<ModsConfigData><version>1.7</version><activeMods><li>ludeon.rimworld</li><li>linux.fixture</li></activeMods></ModsConfigData>')
-        saves = config.parent.parent / 'Saves'
-        saves.mkdir()
-        (saves / 'Linux Colony.rws').write_text('fixture save')
         assert app.default_workshop_path() == workshop
         assert app.default_rimworld_mods_path() == mods
         assert app.default_mods_config_path() == config
-        assert app.rimworld_executable(game) == executable
-        for name in ('RimWorld', 'RimWorldLinux'):
-            variant = root / name
-            variant.mkdir()
-            (variant / name).write_text('fixture')
-            assert app.rimworld_executable(variant) == variant / name
         flatpak = home / '.var/app/com.valvesoftware.Steam/.local/share/Steam'
         flatpak.mkdir(parents=True)
         assert flatpak in app.steam_root_candidates()
@@ -91,17 +78,11 @@ with tempfile.TemporaryDirectory() as temp:
             assert not app.rimworld_is_running()
         required = {'11111111': app.WorkshopItem('Core', '11111111', 'Linux Mod')}
         result = app.scan_with_required(required, workshop, mods, config, lambda _: None)
-        plans = app.plan_mod_snapshots(result, ['11111111'])
-        profile = app.create_frozen_profile(result, 'Linux test', ['Linux Colony.rws'], plans, lambda _: None)
-        staged = app.stage_frozen_profile('Linux test', lambda _: None)
-        assert staged.executable_path.name == executable.name
-        assert staged.executable_path.is_file() and (profile / 'Game/Mods/11111111/About/About.xml').is_file()
+        assert result.ready_ids == ['11111111'] and result.installed_package_ids['11111111'] == 'linux.fixture'
         with patch.object(app.subprocess, 'Popen') as launch:
-            app.launch_frozen_game(staged.executable_path, staged.user_data_path, lambda _: None)
-            assert launch.call_args.args[0] == [str(staged.executable_path), '-savedatafolder=' + str(staged.user_data_path)]
             app.open_folder(mods)
             assert launch.call_args.args[0] == ['xdg-open', str(mods)]
     with patch.object(app.sys, 'platform', 'darwin'), patch.object(app.subprocess, 'Popen') as launch:
         app.open_folder(root)
         assert launch.call_args.args[0] == ['open', str(root)]
-print('Linux Steam/XDG/Flatpak paths, SteamCMD archive and redirect, wrapper handling, process guard, executables, frozen profiles and folder actions passed')
+print('Linux Steam/XDG/Flatpak paths, SteamCMD archive and redirect, wrapper handling, process guard, scan and folder actions passed')

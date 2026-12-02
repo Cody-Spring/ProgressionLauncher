@@ -109,6 +109,9 @@ with tempfile.TemporaryDirectory() as temp:
             super().__init__(approve)
             self.auto_update_on_launch = SimpleNamespace(get=lambda: False)
             self.steamcmd_path = SimpleNamespace(get=lambda: '')
+            self.missing_mods_action = SimpleNamespace(get=lambda: 'download')
+            self.workshop_path = SimpleNamespace(get=lambda: str(root / 'Workshop'))
+            self.local_mods_path = SimpleNamespace(get=lambda: str(root / 'Mods'))
         def auto_detect_invalid_paths(self): pass
         def after(self, delay, callback): callback()
         def render_result(self, *args): pass

@@ -46,7 +46,6 @@ with tempfile.TemporaryDirectory() as folder:
     with patch.object(app,'rimworld_is_running',return_value=False):app.prepare_live_launch_config(filtered,lambda _:None)
     active=app.existing_active_mods(config)
     assert active==['ludeon.rimworld','test.optional'],active
-    assert app.texture_optimization_paths(filtered)==[(local/'10000005').resolve()]
     assert list(config.parent.glob('*.progressor_backup_*')), 'Applying filters must retain config backup'
     assert app.ALWAYS_ENABLED_PATH.read_bytes()==pin_bytes
     config.write_text(original)
@@ -76,4 +75,4 @@ with tempfile.TemporaryDirectory() as folder:
     saved=app.load_settings();assert set(saved['excluded_dlcs'])=={anomaly,odyssey}
     assert saved['exclude_cosmetics'] and saved['auto_update_on_launch']
     for bad_value in (None,True,'anomaly',{}):assert not app.normalize_excluded_dlcs(bad_value)
-print('DLC declarations, version branches, chains/cycles, optional rules, missing metadata, screenshot corrections, pins, settings, downloads, textures and config guards passed')
+print('DLC declarations, version branches, chains/cycles, optional rules, missing metadata, screenshot corrections, pins, settings, downloads and config guards passed')

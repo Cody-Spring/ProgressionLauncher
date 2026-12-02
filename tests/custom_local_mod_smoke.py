@@ -1,6 +1,5 @@
 """Exercise a named addon through scan, pin, sort, freeze and stage."""
 import importlib.util
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -25,7 +24,6 @@ with tempfile.TemporaryDirectory() as temp:
     app.DISABLED_MODS_PATH = root / 'app' / 'disabled_mods.json'
     app.LOCAL_METADATA_CACHE_PATH = root / 'app' / 'metadata.json'
     app.SORT_CACHE_PATH = root / 'app' / 'sort.json'
-    app.configure_frozen_profiles_path(root / 'frozen')
     game = root / 'Game'
     local = game / 'Mods'
     workshop = root / 'Workshop'
@@ -54,7 +52,6 @@ with tempfile.TemporaryDirectory() as temp:
     assert custom_id not in app.extra_mod_label(result, custom_id)
     assert custom_id not in result.local_steamcmd_ids
     assert custom_id not in app.steamcmd_update_target_ids(result)
-    assert custom_id not in app.steam_workshop_update_target_ids(result)
     assert not app.scan_mod_folder(local)[0], 'Workshop-only scan must ignore named folders'
     assert 'sebas.randomworlds' not in app.build_vanilla_sorted_active_list(result).package_ids
     app.save_always_enabled_ids({custom_id})
@@ -69,18 +66,7 @@ with tempfile.TemporaryDirectory() as temp:
     addon.rename(renamed)
     result = scan()
     assert result.extra_ids == [custom_id], 'Pin identity must survive a folder rename'
-    active = app.frozen_active_item_ids(result)
-    assert custom_id in active
-    plans = app.plan_mod_snapshots(result, active)
-    profile = app.create_frozen_profile(result, 'Custom Mod Test', [], plans, lambda _: None)
-    staged = app.stage_frozen_profile('Custom Mod Test', lambda _: None)
-    assert custom_id in staged.item_ids
-    frozen_content = profile / 'Game' / 'Mods' / custom_id / 'content.txt'
-    assert frozen_content.read_text() == 'original'
-    (renamed / 'content.txt').write_text('updated live addon', encoding='utf-8')
-    assert frozen_content.read_text() == 'original', 'Live edits must not alter a frozen addon'
+    assert custom_id in app.active_mod_item_ids(result)
     for bad_id in ('../oops', 'local.../../oops', 'C:\\oops', 'local.bad', ''):
         assert not app.valid_mod_item_id(bad_id)
-    # Read-only frozen files need the launcher's cleanup on Windows.
-    app.remove_tree(root / 'frozen')
-print('Custom local mod scan, pin, sort, freeze and isolation checks passed')
+print('Custom local mod scan, pin, sort and ID checks passed')

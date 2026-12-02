@@ -47,6 +47,8 @@ stable_05 = [release("v0.5.0", "ProgressionLauncher-v0.5.0.exe", "ProgressionLau
 assert app.select_update(stable_05, "0.4.9", "win32", "AMD64").version == "0.5.0"
 assert app.select_update(stable_05, "0.5", "win32", "AMD64") is None
 assert app.select_update([release("v0.6", "ProgressionLauncher-v0.6.exe")], "0.5", "win32", "AMD64").version == "0.6"
+plain = app.select_update([release("v0.6", "ProgressionLauncher.exe", "ProgressionLauncher.exe.sha256")], "0.5", "win32", "AMD64")
+assert plain.asset == "ProgressionLauncher.exe" and plain.checksum_available, "Unversioned Windows builds are found too"
 
 with tempfile.TemporaryDirectory(prefix="launcher update test ") as folder:
     root = Path(folder)

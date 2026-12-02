@@ -21,11 +21,6 @@ jobs:
       - name: Install Linux display dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb libegl1 libopengl0
-      - name: Install native encoder
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          python tests/fetch_native_encoder.py
       - name: Run launcher regression checks
         if: runner.os != 'Linux'
         run: python tests/run_smoke.py

@@ -1,6 +1,6 @@
 # Progression Launcher
 
-Windows, macOS and Linux helper for launching Ferny's Progression RimWorld modpack.
+Windows, macOS and Linux helper for launching the Progression RimWorld modpack.
 
 [**Download Progression Launcher v0.5.0 for Windows**](https://github.com/Sebo2203/ProgressionLauncher/releases/download/v0.5.0/ProgressionLauncher-v0.5.0.exe)
 
@@ -10,7 +10,7 @@ Windows, macOS and Linux helper for launching Ferny's Progression RimWorld modpa
 
 The [download page](https://sebo2203.github.io/ProgressionLauncher/) lists all three platforms. Mac and Linux packages are built and checked on native GitHub runners before publication. See [MAC_TESTER.md](MAC_TESTER.md) and [LINUX_TESTER.md](LINUX_TESTER.md) for tester instructions.
 
-Progression Launcher fetches Ferny's live Steam Workshop collections, compares them against your Steam Workshop folder and RimWorld local `Mods` folder, downloads missing items through SteamCMD, writes a backed-up `ModsConfig.xml`, and launches RimWorld through Steam.
+Progression Launcher fetches Progression's live Steam Workshop collections, compares them against your Steam Workshop folder and RimWorld local `Mods` folder, downloads missing items through SteamCMD, writes a backed-up `ModsConfig.xml`, and launches RimWorld through Steam.
 
 The next local candidate resolves seven retired Workshop uploads to corresponding editions curated in the pack or re-uploaded by their author. Once a mod's package ID is known, the launcher can also reuse a matching, loadable item from the current pack without another manual mapping. New identities cannot be inferred from a title or a missing Steam page. Unidentified unavailable entries open a review with `Cancel setup` and `Skip listed mods and continue`; skipping is saved, logged by name/ID, and undoable. A 1.6 supported-version tag alone does not reject a replacement on 1.7.
 
@@ -21,7 +21,7 @@ The next local candidate resolves seven retired Workshop uploads to correspondin
 - An internet connection
 - [SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD)
 
-SteamCMD is required for downloading mods that the Steam client has not made loadable. If it is missing when a SteamCMD operation begins, Progression Launcher downloads the matching official Windows, macOS or Linux package directly from Valve and configures it automatically. You can also install it ahead of time with `Show Advanced Options` > `Locations` > `Install SteamCMD`.
+SteamCMD is required for downloading mods that the Steam client has not made loadable. If it is missing when a SteamCMD operation begins, Progression Launcher downloads the matching official Windows, macOS or Linux package directly from Valve and configures it automatically. You can also install it ahead of time with `Settings` > `File Locations` > `Install SteamCMD`.
 
 Windows is verified locally. Mac and Linux builds have automated platform checks; real game-launch testing is still needed before those platforms can be considered stable. Linux support remains experimental. SteamOS uses the Linux build in desktop mode; controller and gaming-mode integration have not been tested.
 
@@ -62,7 +62,7 @@ On macOS, Linux or from source, run:
 python progressor.py
 ```
 
-No third-party Python packages are required.
+Packaged builds include Pillow for smooth, background-loaded mod previews. For the same preview quality when running from source, use `python -m pip install Pillow`. Tk alone also supports basic PNG previews.
 
 Linux source installs also need Tk (`python3-tk` on Debian/Ubuntu). SteamCMD requires the distribution's 32-bit runtime libraries, commonly `lib32gcc-s1` and `lib32stdc++6` on Debian/Ubuntu. The launcher installs SteamCMD in your user data folder; it does not install system packages or require root. Linux folder actions use `xdg-open`. Steam libraries, XDG paths and common Flatpak Steam locations are detected, but sandbox permissions can still require manual paths.
 
@@ -70,7 +70,7 @@ Linux source installs also need Tk (`python3-tk` on Debian/Ubuntu). SteamCMD req
 
 `PLAY NOW` runs the full setup:
 
-- scans Ferny's current Workshop collections
+- scans Progression's current Workshop collections
 - checks whether mods are loadable from Steam Workshop or the local `Mods` folder
 - downloads missing or non-loadable items through SteamCMD into local `Mods`
 - leaves extra installed mods disabled
@@ -78,43 +78,46 @@ Linux source installs also need Tk (`python3-tk` on Debian/Ubuntu). SteamCMD req
 - activates and sorts using RimWorld-style dependency, `loadAfter`, and `loadBefore` rules
 - launches RimWorld through Steam
 
-Use `Show Advanced Options` for troubleshooting, manual paths, selecting always-enabled mods, frozen profiles, or running individual steps manually.
+`Settings` has four tabs: `General` (update check, PLAY NOW, layout and activity), `File Locations` (game, Workshop, Mods, SteamCMD and ModsConfig.xml paths), `Homebrew Packs`, and `Advanced` (auto-enable after download, auto-update on launch, Exclude Cosmetics and Skip DLC). The launcher's version is at the bottom of `Settings`.
 
-Under `Skip DLC`, check any DLC you want to leave out: Royalty, Ideology, Biotech, Anomaly, or Odyssey. The launcher remembers your choices and excludes those DLCs, mods that require them, and mods that depend on an excluded mod. Excluded mods appear as `DLC excluded` in the table. Saved pins return when you clear the filter; existing frozen profiles keep their original contents.
+The line under PLAY NOW shows the pack status, for example `Progression pack fully installed!` or `3 mods from the Progression pack are missing, 2 are inactive, and 5 additional mods are Active.` Missing mods are not installed; inactive ones are installed but turned off. Hover it for the full breakdown. When Progression mods are missing, PLAY NOW asks whether to subscribe on Steam, download a local copy with SteamCMD, or launch anyway. Tick `Don't ask again` to keep that choice, and change it later under `Settings` > `General` > `When mods are missing`.
+
+`Look for Progression updates` checks Steam for changes to Progression without touching your mod lists. When something changed, a review lists each removed and added mod. Use `Subscribe` or `Download to Local` on added mods and `Unsubscribe and Delete` on removed ones; each shows a spinner while it works and a tick when done. `Unsubscribe and Delete` lets Steam remove its own copy of the mod and only deletes the files itself if Steam hasn't after 20 seconds; the activity log says which happened. If Steam lists a subscribed mod as installed but its folder has no files, the lists mark it with a coral refresh arrow; right-click it and choose `Re-subscribe on Steam` to have Steam download it again. `Apply all changes` does all of them (keeping mods you pinned) and then applies the update. `Apply update` switches your lists to the new pack; `Not now` keeps your current lists and load order, so a save in progress is unaffected, and the gold button stays until you come back to it. The review also has the `Check for updates when the launcher opens` setting. Your homebrew packs are checked at the same time, and their changes are listed in their own section under each pack's name, with the same buttons.
+
+## Homebrew packs
+
+`Settings` > `Homebrew Packs` links Steam Workshop collections to make Progression your own. Paste a collection's link (or just its number), pick how to use it, and click `Link collection`:
+
+- `Replace Progression`: load this collection instead of Progression. Link more than one to combine them.
+- `Add to Progression`: load its mods on top of Progression.
+- `Remove from Progression`: take every mod it lists out of your lists.
+
+Collections inside a collection are followed one level deep. Each linked pack can be turned off without unlinking it, switched to another mode, opened on Steam, or unlinked. Changes apply to your lists straight away. If a change adds mods you don't have, or drops installed mods, the same review as a Progression update opens so you can subscribe, download or delete them. In the mod lists, mods from a homebrew pack have a purple star ("Homebrew · pack name") and mods a Remove pack took out have a purple minus ("Removed by pack name"). The details panel names the pack. With homebrew packs on, the status under PLAY NOW talks about "your pack" instead of Progression. Linked packs are saved in `homebrew_packs.json` beside the launcher's settings.
+
+Under `Skip DLC`, check any DLC you want to leave out: Royalty, Ideology, Biotech, Anomaly, or Odyssey. The launcher remembers your choices and excludes those DLCs, mods that require them, and mods that depend on an excluded mod. Excluded mods appear as `DLC excluded` in the table. Saved pins return when you clear the filter.
 
 Known and previously read DLC requirements are skipped before downloading. A mod whose requirements are not known yet may need to download first, then is checked again before activation. The launcher also includes corrections for ten Anomaly and Odyssey mods with missing declarations.
 
-The mod library shows the next launch's active load order beside inactive and missing mods. Select a mod to inspect its status, package ID, requirements, and folder. Use `Enable / pin`, `Disable`, or `Use pack default` to manage your overrides, then `Apply & sort` to save without launching. The active list stays in dependency order; click an inactive-list heading to sort by name, status, or pack.
+The mod library shows the next launch's active load order beside inactive and missing mods. Missing Mods only appears when something from Progression is missing, with `Subscribe on Steam` and `Download Local Copy` buttons. Select a mod to inspect its status, package ID, requirements, and folder. Double-click or drag a mod to move it between Active and Inactive. Moves are soft: `Reset to Progression`, beside Active Mods, puts moved mods back. Right-click a Progression mod and choose `Disable` to keep it off even after a reset (it shows "Included, but disabled"), or right-click any other mod and choose `Pin to always include` to keep it loading after a reset. `Save` writes ModsConfig.xml without launching. PLAY NOW is green when Progression is fully installed, blue when you have changes on top of it, and yellow when mods are missing. `Sort` sorts the Active list again by dependencies and load rules; `Save` writes the new order. `Load list from save` opens RimWorld's Saves folder; pick a save and Active Mods then hold exactly the mods it was played with (matched by package ID), and everything else moves to Inactive. It shows what will change first, offers to subscribe to mods the save used that you don't have, and notes DLC differences. These are soft moves, so Ctrl+Z or `Reset to Progression` puts your list back. The load order is still sorted by the launcher. The active list stays in dependency order; click the Mod name heading in the inactive list to reverse its alphabetical order.
 
-The curved-arrow button beside `Use pack default` undoes your last manual pin, disable or reset action (`Ctrl+Z`, or `Command+Z` on Mac). A multi-mod change is undone together. Undo history survives restarts and preserves unrelated choices. It restores your saved overrides; `Apply & sort` writes the resulting load order. DLC and Cosmetics filters still apply.
+`Ctrl+Z` (`Command+Z` on Mac) undoes your last manual move, pin, disable or reset action. A multi-mod change is undone together. Undo history survives restarts and preserves unrelated choices. It restores your saved overrides; `Save` writes the resulting load order. DLC and Cosmetics filters still apply.
 
-`Show activity` records each changed mod's name, ID and previous/new state, plus settings changes and operations such as scans, downloads and launches. Recent activity is restored when the launcher reopens. Logs and the last 500 manual mod actions are saved locally under the launcher's data folder in `activity/`; routine search and selection changes are omitted. Undo does not reverse downloads, game launches, profile deletion or applied game configuration.
+`Settings` > `Show activity` records each changed mod's name, ID and previous/new state, plus settings changes and operations such as scans, downloads and launches. Recent activity is restored when the launcher reopens. Logs and the last 500 manual mod actions are saved locally under the launcher's data folder in `activity/`; routine search and selection changes are omitted. Undo does not reverse downloads, game launches or applied game configuration.
 
-Search both lists by name, Workshop ID, or package ID (`Ctrl+F`; `Escape` clears). Exact matches take priority, with approximate-name matching when needed. `Needs attention` shows missing or non-loadable mods. Filtering keeps your selection when it still matches. The activity log is available through `Show activity`; paths and less-used controls stay under `Show Advanced Options` > `Locations`.
+Search all three lists by name, Workshop ID or package ID. Ctrl+F (Command+F on Mac) focuses the search field. Escape clears the query. Each list has its own status filter buttons above it, with counts; they narrow only that list, and you can combine them. If there are no exact matches within those filters, the lists show approximate results. `Clear filters` restores the full library. Home, End, Page Up and Page Down navigate the focused list. The details panel starts collapsed and opens when you click a mod. Click the slim handle beside it to hide it; it then stays closed until you click the handle again.
 
-When frozen profiles exist, the selected profile is also available directly beneath `PLAY NOW`. The launcher remembers that selection between restarts. Hover over the adjacent `?` for a summary of the difference between live and frozen play.
+The refresh button at the top right rescans your mod folders. The launcher also watches the Workshop and Mods folders and refreshes the lists when a mod folder appears or disappears, for example when Steam finishes a download or you copy a mod in yourself.
 
 ## What is new in v0.5.0
 
 - The update banner shows how much of the launcher update has downloaded.
 - On Windows, the updater restores the previous build if the new version exits before its main window opens.
 
-See [CHANGELOG.md](CHANGELOG.md) for release history. Existing frozen profiles are unchanged.
-
-Texture optimization uses the bundled [todds 0.4.1 encoder](https://github.com/todds-encoder/todds/tree/0.4.1), under the Mozilla Public License 2.0. License and source information are in `todds/`.
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Paths
 
-The app auto-detects Steam libraries, RimWorld's local `Mods` folder, SteamCMD, and RimWorld's `ModsConfig.xml` on startup. You can still edit every path manually under `Show Advanced Options`.
-
-Frozen profiles default to:
-
-```text
-%LOCALAPPDATA%\ProgressionLauncher\frozen_profiles
-~/Library/Application Support/ProgressionLauncher/frozen_profiles
-```
-
-The `Frozen Profiles` path can point to another local drive or folder. Changing it switches where profiles are listed and created; existing profiles are not moved automatically.
+The app auto-detects Steam libraries, RimWorld's local `Mods` folder, SteamCMD, and RimWorld's `ModsConfig.xml` on startup. You can still edit every path manually under `Settings` > `File Locations`.
 
 Typical Steam Workshop folder:
 
@@ -139,46 +142,15 @@ Typical RimWorld `ModsConfig.xml` path:
 
 ## Buttons
 
-- `Scan Ferny's Pack`: fetches Steam collection contents and compares them with local folders.
-- `Download Missing`: uses SteamCMD to install missing or non-loadable mods into RimWorld's local `Mods` folder.
-- `Update SteamCMD Mods`: compares SteamCMD-local Ferny mods against Steam update metadata, then validates/downloads only mods with newer Workshop versions.
-- `Always Enable Selected`: pins selected installed mods so they stay active even if they are not part of Ferny's pack.
-- `Reset Selected`: removes the selected mods' launcher override and follows Ferny's current pack status.
-- `Always Disable Selected`: keeps selected mods disabled even when they are part of Ferny's pack.
-- `Install SteamCMD`: downloads the current official SteamCMD package from Valve into the launcher's AppData folder.
-- `Freeze Current Setup`: lets you choose the saves to preserve, estimates the required space, then copies the active mods, game version, settings, and persistent mod data into an independent frozen profile.
-- `Play Frozen`: validates and launches the selected profile with its private game, mods, and user-data folder.
-- `Remove Selected`: permanently deletes the selected frozen profile and its copied game, mods, settings, and saves.
-- `Remove Incomplete Copies`: finds temporary `.creating_*` folders left behind by interrupted freezes, reports their combined size, and removes them after confirmation.
-- `Apply Mod List + Sort`: backs up `ModsConfig.xml`, applies Ferny mods plus your always-enabled/disabled choices, and sorts them using RimWorld-style metadata rules.
-- `Launch RimWorld`: opens RimWorld through Steam.
-
-## Frozen Profiles
-
-New frozen profiles are self-contained historical snapshots intended for saves that must survive later pack, mod, configuration, and RimWorld updates. A compact profile copies:
-
-- the exact mods active in `ModsConfig.xml`, in that saved load order
-- the current RimWorld game files and DLC data
-- the saves selected during profile creation and their matching `.old` backups
-- settings, scenarios, ideologies, xenotypes, presets, and ordinary mod-owned persistent data
-
-Known disposable data is excluded: unrelated saves and backups, logs, RealRuins downloads, RocketMan data, MissileGirl cache data, startup-impact data, and developer output. The launcher shows estimated game, mod, and compact user-data sizes plus destination free space before copying.
-
-Frozen profiles use a hidden shared immutable mod snapshot store inside the configured `Frozen Profiles` folder. Mod files are stored by content, so identical files are shared even when they occur in different mods or different mod versions. Profiles and version snapshots hard-link those stored files, preserving independent historical loadouts without consuming another physical copy of unchanged content.
-
-On Windows, the immutable mod store also uses transparent NTFS compression when supported. RimWorld reads these as ordinary files, so `Play Frozen` does not need an archive extraction or staging step. Existing full frozen profiles are migrated into the content-addressed store when another profile is created; this reconstructs a manually removed store and deduplicates existing files without changing their contents.
-
-The confirmation distinguishes logical mod size from new shared storage actually required. Windows may still display the full logical folder size for hard-linked files even though their physical disk blocks are shared.
-
-Removing a profile also removes stored mod versions that are no longer referenced by any remaining profile. The copied RimWorld game version and compact user data remain private to each profile.
-
-`Play Frozen` validates every snapshotted mod with an on-screen remaining count and launches the copied historical RimWorld executable directly with RimWorld's `-savedatafolder` option pointed at the profile's private user-data folder. It does not move or modify the live setup, fetch Ferny's current collections, re-sort the profile, apply Cosmetics exclusion, or expose the copied game/mod folders to Steam Workshop updates. Frozen saves stay outside Steam Cloud's normal live save location.
-
-Changes made during a frozen session are written directly into that profile. Normal `PLAY NOW` continues using the live user-data folder. Close RimWorld before switching sessions.
-
-Very old legacy profiles that did not include a complete game, mod, and user-data snapshot are not compatible with the current full snapshot format. Full snapshot profiles remain playable and can be migrated to the newer deduplicated storage.
-
-The first shared snapshot can still consume many gigabytes because it must preserve the full active modpack once. Compression depends on the file types: XML and other uncompressed data shrink well, while textures and audio that are already compressed may not. Later profiles generally need only genuinely new file content, another game snapshot, and their compact user data. Keep backups of important profiles on another drive; the launcher cannot protect against disk failure or manual profile deletion.
+- `PLAY NOW`: brings Progression up to date, writes `ModsConfig.xml` and launches RimWorld through Steam.
+- `Look for Progression updates`: checks Progression (and your homebrew packs) for changes and opens the review.
+- `Settings`: General, File Locations, Homebrew Packs and Advanced.
+- Refresh (the circular arrow at the top right): rescans your mod folders.
+- `Reset to Progression` (beside Active Mods): puts moved mods back where Progression has them.
+- `Subscribe on Steam` and `Download Local Copy` (in Missing Mods): get missing mods through your Steam app or with SteamCMD.
+- `Load list from save`, `Sort` and `Save` (under the lists): load a save's mod list, sort the Active list again, or write `ModsConfig.xml` without launching.
+- Right-click a mod for Make active / Make inactive, Disable or Pin to always include, Subscribe / Unsubscribe and Delete, Re-subscribe on Steam, Open in Steam and Open mod folder.
+- `Install SteamCMD` and `Auto Detect Paths` (in `Settings` > `File Locations`).
 
 ## SteamCMD Note
 
@@ -203,7 +175,7 @@ SteamCMD is normally detected from the configured `STEAMCMD` environment variabl
 ModsConfig.xml.progressor_backup_YYYYMMDD_HHMMSS
 ```
 
-Progression Launcher does not delete extra mods. It simply leaves non-Ferny extras out of `ModsConfig.xml` unless you mark them as always enabled.
+Progression Launcher does not delete extra mods. It simply leaves non-Progression extras out of `ModsConfig.xml` unless you mark them as always enabled.
 
 ## Distribution
 
@@ -237,7 +209,7 @@ To run the local macOS compatibility smoke test from any development machine:
 python tests/macos_compat_smoke.py
 ```
 
-This simulates macOS path detection, SteamCMD extraction, SteamCMD symlink setup, frozen profile creation, and frozen launch command construction. A real Mac is still required to build and launch the final `.app`.
+This simulates macOS path detection, SteamCMD extraction, SteamCMD symlink setup and folder actions. A real Mac is still required to build and launch the final `.app`.
 
 To build the Linux x86_64 bundle on Linux:
 
@@ -245,6 +217,6 @@ To build the Linux x86_64 bundle on Linux:
 bash build_linux.sh
 ```
 
-The build downloads a checksum-verified native texture encoder and creates `dist/ProgressionLauncher-Linux-v<version>-x86_64-test.tar.gz`. Extract the archive and run `ProgressionLauncher/ProgressionLauncher`. Build on Ubuntu 24.04 for the baseline used by the Linux workflow; other distributions still need validation.
+The build creates `dist/ProgressionLauncher-Linux-v<version>-x86_64-test.tar.gz`. Extract the archive and run `ProgressionLauncher/ProgressionLauncher`. Build on Ubuntu 24.04 for the baseline used by the Linux workflow; other distributions still need validation.
 
-Run all regression scripts with `python tests/run_smoke.py`. On headless Linux, use `xvfb-run -a python tests/run_smoke.py`. The non-Windows texture check needs its native encoder (`python tests/fetch_native_encoder.py`). `tests/linux_compat_smoke.py` can also simulate Linux-specific behavior from Windows; that does not replace native testing. GitHub checks now target Windows, both Mac architectures and Linux.
+Run all regression scripts with `python tests/run_smoke.py`. On headless Linux, use `xvfb-run -a python tests/run_smoke.py`. `tests/linux_compat_smoke.py` can also simulate Linux-specific behavior from Windows; that does not replace native testing. GitHub checks now target Windows, both Mac architectures and Linux.

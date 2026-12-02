@@ -1,4 +1,4 @@
-"""Exercise both live launch buttons without Tk, network, Steam or the game."""
+"""Exercise PLAY NOW without Tk, network, Steam or the game."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -19,11 +19,13 @@ class Value:
 
 class Harness:
     play_now = app.ProgressorApp.play_now
-    advanced_launch = app.ProgressorApp.advanced_launch
     def __init__(self, result, auto_update):
         self.result = result
         self.auto_update_on_launch = Value(auto_update)
         self.steamcmd_path = Value('')
+        self.missing_mods_action = Value('ask')
+        self.workshop_path = Value(str(workshop))
+        self.local_mods_path = Value(str(local))
         self.current_result = None
         self.current_sort_result = None
         self.update_count = 0
@@ -61,7 +63,7 @@ with tempfile.TemporaryDirectory() as temp:
     reset_config()
     result = app.scan_with_required(required, workshop, local, config, lambda _: None)
     with patch.object(app, 'rimworld_is_running', return_value=False), patch.object(app, 'fetch_required_items', return_value=required), patch.object(app.messagebox, 'showerror') as errors:
-        for button in ('play_now', 'advanced_launch'):
+        for button in ('play_now',):
             for auto_update in (False, True):
                 reset_config()
                 harness = Harness(result, auto_update)
@@ -75,7 +77,7 @@ with tempfile.TemporaryDirectory() as temp:
         errors.assert_not_called()
         reset_config()
         with patch.object(app, 'write_mods_config', return_value=config), patch.object(app.webbrowser, 'open') as launch:
-            Harness(result, False).advanced_launch()
+            Harness(result, False).play_now()
             launch.assert_not_called()
             assert 'does not match' in errors.call_args.args[1]
         errors.reset_mock()
@@ -85,10 +87,82 @@ with tempfile.TemporaryDirectory() as temp:
             launch.assert_not_called()
             assert 'Always Enabled' in errors.call_args.args[1]
         result.always_enabled_ids.remove('local.missing')
+    # PLAY NOW with a missing Progression mod: ask, or follow the saved choice.
+    required2 = dict(required, **{'456': app.WorkshopItem('Core', '456', 'Missing mod')})
+    def rescan(*_args):
+        return app.scan_with_required(required2, workshop, local, config, lambda _: None)
+
+    class MissingHarness(Harness):
+        subscribe_missing_before_launch = app.ProgressorApp.subscribe_missing_before_launch
+        def __init__(self, action, answer=None):
+            super().__init__(rescan(), False)
+            self.missing_mods_action = Value(action)
+            self.answer, self.asked, self.downloads = answer, [], 0
+        def scan_paths_with_required(self, required, progress): return rescan()
+        def ask_missing_mods_action(self, result, ids):
+            self.asked.append(list(ids))
+            return self.answer
+        def download_with_unavailable_review(self, result, snapshot):
+            self.downloads += 1
+            return result
+        def mod_change_name(self, item_id): return item_id
+        def update_busy_download_progress(self, *args): pass
+
+    with patch.object(app, 'rimworld_is_running', return_value=False), patch.object(app, 'fetch_required_items', return_value=required2), \
+         patch.object(app.messagebox, 'showerror') as errors:
+        reset_config()
+        before = config.read_bytes()
+        harness = MissingHarness('ask', None)
+        with patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_not_called()
+        assert harness.asked == [['456']] and config.read_bytes() == before, 'Cancel at the prompt changes nothing'
+        errors.assert_not_called()
+
+        harness = MissingHarness('ask', 'ignore')
+        with patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_called_once_with(app.STEAM_RUN_RIMWORLD)
+        assert 'test.pack' in app.existing_active_mods(config), 'Launch anyway writes the mods that are installed'
+        errors.assert_not_called()
+
+        harness = MissingHarness('ignore')
+        with patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_called_once()
+        assert not harness.asked, "A saved choice doesn't ask again"
+
+        harness = MissingHarness('download')
+        with patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_not_called()
+        assert harness.downloads == 1 and not harness.asked and 'still missing' in errors.call_args.args[1]
+        errors.reset_mock()
+
+        harness = MissingHarness('subscribe')
+        with patch.object(app, 'steam_ugc_request', return_value={'results': {}, 'user': 'Tester'}) as steam, patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_not_called()
+            assert steam.call_args.args[1:] == ('subscribe', ['456'])
+        assert "aren't ready" in errors.call_args.args[1], 'A failed subscription stops before launch'
+        errors.reset_mock()
+
+        def subscribed(game_root, action, ids):
+            about = workshop / '456' / 'About'
+            about.mkdir(parents=True)
+            (about / 'About.xml').write_text('<ModMetaData><name>Missing mod</name><packageId>test.missing</packageId></ModMetaData>')
+            return {'results': {'456': {'result': app.STEAM_RESULT_OK}}, 'user': 'Tester'}
+        harness = MissingHarness('subscribe')
+        with patch.object(app, 'steam_ugc_request', side_effect=subscribed), patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_called_once_with(app.STEAM_RUN_RIMWORLD)
+        assert 'test.missing' in app.existing_active_mods(config), 'Subscribing waits for Steam, then launches with the mod'
+        errors.assert_not_called()
+
     with patch.object(app, 'rimworld_is_running', return_value=True), patch.object(app.messagebox, 'showinfo'), patch.object(app.webbrowser, 'open') as launch:
         reset_config()
         before = config.read_bytes()
-        Harness(result, False).advanced_launch()
+        Harness(result, False).play_now()
         launch.assert_not_called()
         assert config.read_bytes() == before
     app.write_mods_config(result, lambda _: None)
@@ -119,4 +193,4 @@ with tempfile.TemporaryDirectory() as temp:
         downloads.reset_mock()
         app.ProgressorApp.apply_updates_before_launch(ui, mixed, {})
         assert downloads.call_args.kwargs['targets'] == ['101'], 'Unknown missing mod must keep its separate review path'
-print('Both live launch buttons apply and verify pins with auto-update on/off; failures block launch; running game remains untouched.')
+print('PLAY NOW applies and verify pins with auto-update on/off; failures block launch; running game remains untouched; missing mods ask, subscribe, download or launch anyway.')

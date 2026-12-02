@@ -3,7 +3,6 @@ import importlib.util
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('progressor_load_last', Path(__file__).resolve().parents[1] / 'progressor.py')
 app = importlib.util.module_from_spec(spec)

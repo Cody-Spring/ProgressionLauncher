@@ -7,7 +7,8 @@ on:
       - progressor.py
       - build_linux.sh
       - tests/**
-      - todds/**
+      - assets/**
+      - packaging/hooks/**
       - progression_logo.png
       - collection_cache.json
       - .github/workflows/build-linux.yml
@@ -23,7 +24,7 @@ jobs:
           python-version: '3.12'
       - name: Install build and display dependencies
         run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb libegl1 libopengl0
-      - name: Build launcher and native encoder
+      - name: Build launcher
         run: bash build_linux.sh
       - name: Check launcher behavior and UI
         run: xvfb-run -a python tests/run_smoke.py

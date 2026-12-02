@@ -6,11 +6,12 @@ on:
     branches: [master]
     paths:
       - progressor.py
+      - assets/**
+      - packaging/hooks/**
       - progression_logo.png
       - collection_cache.json
       - build_macos.sh
       - tests/**
-      - todds/**
       - .github/workflows/build-macos.yml
 
 permissions:
@@ -50,13 +51,10 @@ jobs:
           python tests/load_last_smoke.py
           python tests/download_progress_smoke.py
           python tests/launcher_update_smoke.py
-      - name: Build native app and encoder
+      - name: Build native app
         run: bash build_macos.sh
-      - name: Check native texture conversion
-        run: python tests/texture_optimizer_smoke.py
       - name: Sign and package app
         run: |
-          find "dist/Progression Launcher.app" -type f -path '*/todds/todds' -exec codesign --force --sign - {} \;
           codesign --force --deep --sign - "dist/Progression Launcher.app"
           codesign --verify --deep --strict "dist/Progression Launcher.app"
           cd dist

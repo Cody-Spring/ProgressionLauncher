@@ -11,7 +11,7 @@ if not exist "%VENV%\Scripts\python.exe" (
   python -m venv "%VENV%"
 )
 
-"%VENV%\Scripts\python.exe" -m pip install --upgrade pip pyinstaller
+"%VENV%\Scripts\python.exe" -m pip install --upgrade pip pyinstaller pillow
 
 if not exist "%DIST%" mkdir "%DIST%"
 
@@ -20,15 +20,16 @@ if not exist "%DIST%" mkdir "%DIST%"
   --clean ^
   --onefile ^
   --windowed ^
-  --name "ProgressionLauncher-v0.5.0" ^
-  --add-data "%APP_DIR%\progression_logo.png;." ^
+  --icon "%APP_DIR%\assets\launcher.ico" ^
+  --name "ProgressionLauncher" ^
+  --additional-hooks-dir "%APP_DIR%\packaging\hooks" ^
+  --add-data "%APP_DIR%\assets;assets" ^
   --add-data "%APP_DIR%\collection_cache.json;." ^
-  --add-data "%APP_DIR%\todds;todds" ^
   --distpath "%DIST%" ^
   --workpath "%BUILD_ROOT%\pyinstaller-work" ^
   --specpath "%BUILD_ROOT%" ^
   progressor.py
 
 echo.
-echo Built: %DIST%\ProgressionLauncher-v0.5.0.exe
+echo Built: %DIST%\ProgressionLauncher.exe
 pause
