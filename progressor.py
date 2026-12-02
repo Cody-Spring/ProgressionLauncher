@@ -40,7 +40,7 @@ except ImportError:
 
 APP_ID = "294100"
 APP_NAME = "Progression Launcher"
-APP_VERSION = "0.5.0"
+APP_VERSION = "1.0.1"
 # Check Progression's collections in the background when the launcher opens.
 AUTO_PACK_CHECK = True
 # Rescan the lists when a mod folder appears in or disappears from the Workshop or Mods folder.
