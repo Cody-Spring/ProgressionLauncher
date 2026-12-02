@@ -617,6 +617,35 @@ class SortResult:
     broken_edges: int
 
 
+def windows_registry_steam_roots() -> list[Path]:
+    """Where Steam says it is installed. Steam can live on any drive (E:\\Steam), not only Program Files."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    roots: list[Path] = []
+    for hive, key, value in (
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+    ):
+        try:
+            with winreg.OpenKey(hive, key) as handle:
+                text, _kind = winreg.QueryValueEx(handle, value)
+        except OSError:
+            continue
+        if isinstance(text, str) and text.strip():
+            root = Path(os.path.normpath(text.strip()))
+            try:
+                root = root.resolve() if root.exists() else root
+            except OSError:
+                pass
+            roots.append(root)
+    return roots
+
+
 def steam_root_candidates() -> list[Path]:
     if sys.platform == "darwin":
         candidates = [
@@ -625,6 +654,7 @@ def steam_root_candidates() -> list[Path]:
         ]
     elif sys.platform == "win32":
         candidates = [
+            *windows_registry_steam_roots(),
             Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Steam",
             Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Steam",
         ]
@@ -675,8 +705,19 @@ def steam_library_paths() -> list[Path]:
     return unique
 
 
+def rimworld_libraries_first(libraries: list[Path]) -> list[Path]:
+    """Steam libraries with the one RimWorld is installed in (it has appmanifest_294100.acf) first.
+    Another library can still hold a stale Workshop folder from an older install."""
+    def has_rimworld(library: Path) -> bool:
+        try:
+            return (library / "steamapps" / f"appmanifest_{APP_ID}.acf").is_file()
+        except OSError:
+            return False
+    return sorted(libraries, key=lambda library: not has_rimworld(library))
+
+
 def default_workshop_path() -> Path:
-    candidates = [library / "steamapps" / "workshop" / "content" / APP_ID for library in steam_library_paths()]
+    candidates = [library / "steamapps" / "workshop" / "content" / APP_ID for library in rimworld_libraries_first(steam_library_paths())]
     if not candidates:
         if sys.platform == "darwin":
             candidates = [
@@ -739,9 +780,38 @@ def default_mods_config_path() -> Path:
     return candidates[0]
 
 
+def rimworld_mods_path_beside(workshop_path: Path) -> Path | None:
+    """RimWorld's Mods folder in the Steam library that holds this Workshop folder, if it is there.
+    Steam keeps a game's Workshop content in the same library as the game."""
+    parts = workshop_path.parts
+    if len(parts) < 5 or [part.lower() for part in parts[-4:-1]] != ["steamapps", "workshop", "content"]:
+        return None
+    steamapps = workshop_path.parents[2]
+    for candidate in (steamapps / "common" / "RimWorld" / "Mods",
+                      steamapps / "common" / "RimWorld" / "RimWorldMac.app" / "Mods"):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def startup_local_mods_path(saved: str | None, workshop_path: Path) -> Path:
+    """The saved Local Mods folder while it exists. Otherwise RimWorld's Mods folder beside the Workshop
+    folder, then the usual places. A saved path to a folder that isn't there would make downloads try to
+    create RimWorld's folders from scratch."""
+    if saved and Path(saved).is_dir():
+        return Path(saved)
+    try:
+        beside = rimworld_mods_path_beside(workshop_path) if workshop_path.is_dir() else None
+    except OSError:
+        beside = None
+    if beside:
+        return beside
+    return Path(saved) if saved and not default_rimworld_mods_path().exists() else default_rimworld_mods_path()
+
+
 def default_rimworld_mods_path() -> Path:
     candidates: list[Path] = []
-    for library in steam_library_paths():
+    for library in rimworld_libraries_first(steam_library_paths()):
         rimworld_root = library / "steamapps" / "common" / "RimWorld"
         if sys.platform == "darwin":
             candidates.extend(
@@ -3394,6 +3464,13 @@ def download_target_ids(result: ScanResult) -> list[str]:
 def prepare_steamcmd_local_download_root(steamcmd_root: Path, local_mods_path: Path, progress) -> Path:
     content_parent = steamcmd_root / "steamapps" / "workshop" / "content"
     downloaded_root = content_parent / APP_ID
+    game_root = rimworld_game_root_from_mods_path(local_mods_path)
+    if not local_mods_path.is_dir() and not game_root.is_dir():
+        # Never build a RimWorld folder tree from scratch (in Program Files that fails with Access is denied).
+        raise RuntimeError(
+            f"RimWorld wasn't found at {game_root}, so there is no Mods folder to download into. "
+            "Check the Local Mods folder in Settings > File Locations."
+        )
     local_mods_path.mkdir(parents=True, exist_ok=True)
     content_parent.mkdir(parents=True, exist_ok=True)
 
@@ -6011,7 +6088,7 @@ class ProgressorApp(tk.Tk):
             value=str(saved_settings.get("workshop_path") or default_workshop_path())
         )
         self.local_mods_path = tk.StringVar(
-            value=str(saved_settings.get("local_mods_path") or default_rimworld_mods_path())
+            value=str(startup_local_mods_path(saved_settings.get("local_mods_path"), Path(self.workshop_path.get())))
         )
         self.mods_config_path = tk.StringVar(
             value=str(saved_settings.get("mods_config_path") or default_mods_config_path())
@@ -8571,7 +8648,9 @@ class ProgressorApp(tk.Tk):
 
         local_mods = Path(self.local_mods_path.get().strip()) if self.local_mods_path.get().strip() else None
         if local_mods is None or not local_mods.exists():
-            self.local_mods_path.set(str(default_rimworld_mods_path()))
+            workshop = Path(self.workshop_path.get().strip()) if self.workshop_path.get().strip() else None
+            beside = rimworld_mods_path_beside(workshop) if workshop and workshop.exists() else None
+            self.local_mods_path.set(str(beside or default_rimworld_mods_path()))
             detected.append("Local Mods")
 
         mods_config = Path(self.mods_config_path.get().strip()) if self.mods_config_path.get().strip() else None

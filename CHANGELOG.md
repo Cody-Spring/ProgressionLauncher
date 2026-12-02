@@ -2,6 +2,7 @@
 
 ## Changes from Original
 
+- Find Steam on any drive (for example E:\Steam) through the Windows registry, and prefer the library RimWorld is installed in. A saved Local Mods folder that no longer exists now falls back to RimWorld's Mods folder beside the Workshop folder, and Download Local Copy says to check Settings instead of failing with "Access is denied".
 - Split the mod library into Active Mods, Inactive Mods and Missing Mods. Missing Mods sits under Inactive Mods and shrinks to fit.
 - Mark each mod with a symbol: green check (in Progression), yellow caution (not in Progression), disabled, missing, or Game / DLC. Hover a symbol for its status.
 - Show a Steam or folder icon beside each mod. Mods installed both ways show stacked icons; click to choose which copy loads.
