@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import platform
+import ssl
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ from tkinter import messagebox
 from .config import app_data_dir
 
 
-# The folder holding progressor.py, assets/ and collection_cache.json.
+# The folder holding progressor.py and assets/.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTANCE_MUTEX_NAME = r"Local\ProgressionLauncher.SingleInstance"
 _INSTANCE_MUTEX_HANDLE = None
@@ -28,6 +29,26 @@ def executable_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return REPO_ROOT
+
+
+# macOS's own list of trusted certificate authorities, kept current by OS updates.
+MAC_SYSTEM_CA_FILE = "/etc/ssl/cert.pem"
+
+
+def use_mac_system_certificates() -> None:
+    """Make HTTPS work on Macs where Python has no certificate list of its own.
+
+    python.org's Python, and apps built with it, look for trusted certificates inside the
+    Python framework folder. That folder is empty unless "Install Certificates.command" was
+    run, and doesn't exist on other Macs, so every Steam and GitHub request fails with
+    CERTIFICATE_VERIFY_FAILED. Point OpenSSL at macOS's list instead.
+    """
+    if sys.platform != "darwin" or "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
+        return
+    defaults = ssl.get_default_verify_paths()
+    if defaults.cafile or defaults.capath or not os.path.isfile(MAC_SYSTEM_CA_FILE):
+        return
+    os.environ["SSL_CERT_FILE"] = MAC_SYSTEM_CA_FILE
 
 
 ROSETTA_INSTALL_COMMAND = "softwareupdate --install-rosetta --agree-to-license"
@@ -241,7 +262,6 @@ def show_single_instance_warning(existing_processes: list[str]) -> None:
 
 _DATA_DIR = app_data_dir()
 CACHE_PATH = _DATA_DIR / "collection_cache.json"
-BUNDLED_CACHE_PATH = asset_path("collection_cache.json")
 ALWAYS_ENABLED_PATH = _DATA_DIR / "always_enabled.json"
 ACTION_HISTORY_PATH = _DATA_DIR / "activity" / "mod_changes.json"
 ACTIVITY_LOG_PATH = _DATA_DIR / "activity" / "activity.log"

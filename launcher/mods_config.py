@@ -4,13 +4,34 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from .config import DLC_PACKAGES
 from .system import STEAM_PACKAGE_POSTFIX
 from .steam_paths import rimworld_is_running
 
 
-def existing_ludeon_active_mods(path: Path) -> list[str]:
+def installed_expansions(local_mods_path: Path) -> list[str]:
+    """Expansion package IDs in RimWorld's Data folder (beside its Mods folder), in release order."""
+    data = rimworld_game_root_from_mods_path(local_mods_path) / "Data"
+    found: set[str] = set()
+    try:
+        folders = [folder for folder in data.iterdir() if folder.is_dir()]
+    except OSError:
+        return []
+    for folder in folders:
+        try:
+            about = ET.parse(folder / "About" / "About.xml").getroot()
+        except (OSError, ET.ParseError):
+            continue
+        found.add((about.findtext("packageId") or about.findtext("PackageId") or "").strip().lower())
+    return [package for package in DLC_PACKAGES if package in found]
+
+
+def existing_ludeon_active_mods(path: Path, local_mods_path: Path | None = None) -> list[str]:
+    """Core and the expansions active in ModsConfig.xml. Before RimWorld's first run there is no
+    ModsConfig.xml yet, and RimWorld turns on every installed expansion when it creates one, so the
+    expansions in its Data folder count as active."""
     if not path.exists():
-        return ["ludeon.rimworld"]
+        return ["ludeon.rimworld", *(installed_expansions(local_mods_path) if local_mods_path else [])]
     try:
         root = ET.parse(path).getroot()
     except ET.ParseError:
@@ -197,5 +218,5 @@ def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: b
 # Imported last: these modules import this one too.
 from .models import ScanResult, SortResult
 from .mod_state import config_package_ids, mod_item_sort_key
-from .steam_ugc import backup_file
+from .steam_ugc import backup_file, rimworld_game_root_from_mods_path
 from .sorting import get_or_build_sort_result, save_cached_sort_result, verify_merged_replacements

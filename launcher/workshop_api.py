@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 
 from .config import APP_ID, COLLECTION_DETAILS_URL, PUBLISHED_FILE_DETAILS_URL
-from .system import BUNDLED_CACHE_PATH, CACHE_PATH, STEAM_API_SEMAPHORE
+from .system import CACHE_PATH, STEAM_API_SEMAPHORE
 
 
 def fetch_url(url: str) -> str:
@@ -228,11 +228,11 @@ def parse_collection_items(collection_name: str, collection_id: str, html: str) 
 
 
 def load_collection_cache() -> dict[str, WorkshopItem]:
-    cache_path = CACHE_PATH if CACHE_PATH.exists() else BUNDLED_CACHE_PATH
-    if not cache_path.exists():
+    """The saved Progression pack list. Empty until the first fetch from Steam saves one."""
+    if not CACHE_PATH.exists():
         return {}
     try:
-        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        cached = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     items: dict[str, WorkshopItem] = {}

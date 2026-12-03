@@ -37,10 +37,11 @@ from .saves import (
 )
 from .system import STEAM_PACKAGE_POSTFIX
 from .save_dialogs import SavePickerDialog, SaveReviewDialog
-from .scanning import extra_mod_label, scan_with_required
+from .scanning import extra_mod_label, fetch_required_items, scan_with_required
 from .steamcmd import SetupCancelled, download_target_ids
 from .mods_config import write_mods_config
 from .sorting import active_mod_item_ids, get_or_build_sort_result
+from .theme import UI_FONT, Rim, spinner_frames
 from .widgets import background_read, mod_folder_snapshot
 
 LUDEON_TITLES = {
@@ -103,10 +104,28 @@ class LoadOrderMixin:
         excluded_dlcs = self.selected_excluded_dlcs()
 
         def worker() -> None:
+            first_launch = False
             try:
                 packs = load_homebrew_packs()
-                required, removed = compose_pack(load_collection_cache(), packs)
+                progression = load_collection_cache()
+                if not progression:  # First launch: no saved list of the pack's mods yet, so get it from Steam once.
+                    first_launch = True
+                    self.after(0, self.show_first_launch_notice)
+                    self.after(0, self.busy_message.set, "First launch: getting the Progression mod list from Steam…")
+                    try:
+                        progression = fetch_required_items(self.progress)
+                    except Exception as exc:  # Offline or Steam unavailable: the notice offers Try again.
+                        self.progress(f"Couldn't get the Progression mod list from Steam: {exc}")
+                        self.after(0, self.show_first_launch_notice, True)
+                        self.after(0, self.library_summary.set, "Couldn't reach Steam · Check your connection and try again")
+                        self.after(0, self.apply_mod_filters)
+                        return
+                    self.progress(f"Saved the Progression mod list ({len(progression):,} mods) on this computer. "
+                                  "Future launches start from this list.")
+                    self.after(0, self.busy_message.set, "Checking installed mods...")
+                required, removed = compose_pack(progression, packs)
                 if not required:
+                    self.after(0, self.hide_first_launch_notice)
                     self.after(0, self.library_summary.set, "Look for Progression updates to load your mods")
                     self.after(0, self.apply_mod_filters)
                     return
@@ -115,13 +134,87 @@ class LoadOrderMixin:
                 sort_result = get_or_build_sort_result(result, self.progress)
                 self.current_result = result
                 self.after(0, lambda: self.render_result(result, sort_result))
-                self.progress("Loaded installed mods from the saved pack list. Look for Progression updates checks the live collections.")
+                if first_launch:
+                    self.progress("First-launch setup is done. Your installed mods are checked against the Progression mod list.")
+                else:
+                    self.progress("Loaded your installed mods using your saved Progression mod list. "
+                                  "Look for Progression updates checks Steam for changes.")
             except (RuntimeError, OSError) as exc:
                 self.progress(f"Could not load installed mods: {exc}")
+                self.after(0, self.hide_first_launch_notice)
                 self.after(0, self.library_summary.set, "Library unavailable · Check Settings › File Locations")
                 self.after(0, self.apply_mod_filters)
 
         self.run_busy_worker("Checking installed mods...", worker)
+
+    FIRST_LAUNCH_TITLE = "Getting the Progression mod list"
+    FIRST_LAUNCH_TEXT = (
+        "This is your first launch, so the launcher is asking Steam which mods are in the Progression pack "
+        "and saving that list on this computer. Only the list is fetched here, not the mods themselves.\n\n"
+        "This takes a few seconds and only happens once. Next time the launcher starts from the saved list, "
+        "so it opens much faster."
+    )
+    FIRST_LAUNCH_FAILED_TITLE = "Couldn't reach Steam"
+    FIRST_LAUNCH_FAILED_TEXT = (
+        "Before it can show your mods, the launcher needs to get the list of mods in the Progression pack "
+        "from Steam. It only has to do this once.\n\n"
+        "Check your internet connection, then try again."
+    )
+
+    def show_first_launch_notice(self, failed: bool = False) -> None:
+        """A card over the empty mod lists while the first launch gets the Progression mod list from Steam."""
+        notice = getattr(self, "first_launch_notice", None)
+        if notice is None:
+            notice = tk.Frame(self.mod_table_frame, bg=Rim.PANEL_HEADER, padx=32, pady=24,
+                              highlightthickness=1, highlightbackground=Rim.PANEL_EDGE)
+            notice.columnconfigure(0, weight=1)
+            try:
+                self.first_launch_spinner = spinner_frames(self, size=34, color=Rim.GOLD, background=Rim.PANEL_HEADER)
+            except tk.TclError:
+                self.first_launch_spinner = []
+            self.first_launch_spinner_label = tk.Label(notice, bg=Rim.PANEL_HEADER, bd=0)
+            self.first_launch_spinner_label.grid(row=0, column=0, pady=(0, 12))
+            self.first_launch_title = tk.Label(notice, bg=Rim.PANEL_HEADER, fg=Rim.TEXT, font=(UI_FONT, 15, "bold"))
+            self.first_launch_title.grid(row=1, column=0)
+            self.first_launch_text = tk.Label(notice, bg=Rim.PANEL_HEADER, fg=Rim.BODY, font=(UI_FONT, 11),
+                                              wraplength=430, justify="center")
+            self.first_launch_text.grid(row=2, column=0, pady=(8, 0))
+            self.first_launch_retry = ttk.Button(notice, text="Try again", style="Accent.TButton",
+                                                 command=self.load_installed_on_startup)
+            self.first_launch_retry.grid(row=3, column=0, pady=(16, 0))
+            self.first_launch_notice = notice
+            self.first_launch_spinning = False
+        self.first_launch_title.configure(text=self.FIRST_LAUNCH_FAILED_TITLE if failed else self.FIRST_LAUNCH_TITLE)
+        self.first_launch_text.configure(text=self.FIRST_LAUNCH_FAILED_TEXT if failed else self.FIRST_LAUNCH_TEXT)
+        if failed or not self.first_launch_spinner:
+            self.first_launch_spinner_label.grid_remove()
+            self.first_launch_spinning = False
+        else:
+            self.first_launch_spinner_label.grid()
+            if not self.first_launch_spinning:
+                self.first_launch_spinning = True
+                self.first_launch_spinner_index = 0
+                self.first_launch_spinner_label.configure(image=self.first_launch_spinner[0])
+                self.after(80, self.animate_first_launch_spinner)
+        if failed:
+            self.first_launch_retry.grid()
+        else:
+            self.first_launch_retry.grid_remove()
+        notice.place(relx=0.5, rely=0.42, anchor="center")
+        notice.lift()
+
+    def animate_first_launch_spinner(self) -> None:
+        if not getattr(self, "first_launch_spinning", False):
+            return
+        self.first_launch_spinner_index = (self.first_launch_spinner_index + 1) % len(self.first_launch_spinner)
+        self.first_launch_spinner_label.configure(image=self.first_launch_spinner[self.first_launch_spinner_index])
+        self.after(80, self.animate_first_launch_spinner)
+
+    def hide_first_launch_notice(self) -> None:
+        notice = getattr(self, "first_launch_notice", None)
+        if notice is not None:
+            self.first_launch_spinning = False
+            notice.place_forget()
 
     def build_load_order_rows(
         self,
@@ -172,6 +265,7 @@ class LoadOrderMixin:
         result: ScanResult,
         sort_result: SortResult | None = None,
     ) -> None:
+        self.hide_first_launch_notice()
         if self.download_tracker is None:
             self.download_marks = {}  # The fresh scan shows what arrived.
         result.always_enabled_ids.difference_update(result.dlc_exclusions)

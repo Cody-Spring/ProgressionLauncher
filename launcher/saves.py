@@ -229,7 +229,7 @@ def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str,
             overridden.append(item_id)
 
     save_dlcs = {package for package in save.package_ids if package in DLC_PACKAGES}
-    loaded_dlcs = set(existing_ludeon_active_mods(result.mods_config_path)) - set(result.excluded_dlcs)
+    loaded_dlcs = set(existing_ludeon_active_mods(result.mods_config_path, result.local_mods_path)) - set(result.excluded_dlcs)
     return SaveListPlan(
         targets, turn_on, turn_off, overridden, len(wanted), to_subscribe, not_found, dlc_skipped,
         dlc_added=[name for package, name in DLC_PACKAGES.items() if package in save_dlcs and package in result.excluded_dlcs],

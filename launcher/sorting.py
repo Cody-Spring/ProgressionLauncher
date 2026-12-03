@@ -102,7 +102,8 @@ def active_mod_item_ids(result: ScanResult) -> list[str]:
 
 
 def build_vanilla_sorted_active_list(result: ScanResult) -> SortResult:
-    ludeon_mods = [package for package in existing_ludeon_active_mods(result.mods_config_path) if package not in result.excluded_dlcs]
+    ludeon_mods = [package for package in existing_ludeon_active_mods(result.mods_config_path, result.local_mods_path)
+                   if package not in result.excluded_dlcs]
     existing_order = existing_active_mods(result.mods_config_path)
     active_item_ids = active_mod_item_ids(result)
     metadata = read_installed_metadata(result.item_paths, active_item_ids)
@@ -224,6 +225,8 @@ def sort_cache_key(result: ScanResult) -> str:
         "mod_sources": dict(sorted(result.mod_sources.items())),
         "about_signatures": about_signatures,
         "config_digest": config_digest,
+        # Without a ModsConfig.xml the expansions come from RimWorld's Data folder, which the digest can't see.
+        "ludeon_active": existing_ludeon_active_mods(result.mods_config_path, result.local_mods_path),
     }
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

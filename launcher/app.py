@@ -19,10 +19,12 @@ from .config import (
 )
 from .updater import LauncherUpdate, confirm_launcher_startup
 from .system import (
+    CACHE_PATH,
     acquire_single_instance,
     asset_path,
     release_single_instance,
     show_single_instance_warning,
+    use_mac_system_certificates,
 )
 from .models import ModRow, ScanResult, SortResult, WorkshopItem
 from .steam_paths import (
@@ -177,7 +179,8 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         self.folder_watch_timer = None
         if AUTO_FOLDER_WATCH:
             self.folder_watch_timer = self.after(FOLDER_WATCH_INTERVAL_MS, self.watch_mod_folders)
-        if AUTO_PACK_CHECK and self.check_pack_on_launch.get():
+        # On first run the startup load fetches the live pack itself, so there's nothing to compare yet.
+        if AUTO_PACK_CHECK and self.check_pack_on_launch.get() and CACHE_PATH.exists():
             self.after(400, self.start_pack_update_check)
         if getattr(sys, "frozen", False):
             self.after(600, self.start_update_check)
@@ -433,6 +436,7 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
 
 
 def main() -> int:
+    use_mac_system_certificates()
     if len(sys.argv) > 1 and sys.argv[1] == STEAM_UGC_ARG:
         return run_steam_ugc_helper(sys.argv[2:])
     update_marker = os.environ.pop(UPDATE_READY_ENV, "")
