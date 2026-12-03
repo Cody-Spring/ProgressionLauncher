@@ -1,13 +1,16 @@
-"""Reading a RimWorld save's mod list and planning Load list from save."""
+"""Reading a RimWorld save's mod list, Export list / Import list from an export file, and planning the change."""
 from __future__ import annotations
 
+import datetime as _dt
+import json
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import DLC_PACKAGES
+from .config import DLC_PACKAGES, app_data_dir
 from .system import STEAM_PACKAGE_POSTFIX
 from .models import ScanResult
 from .mod_state import mod_override
@@ -221,3 +224,59 @@ def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str,
         dlc_added=[name for package, name in DLC_PACKAGES.items() if package in save_dlcs and package in result.excluded_dlcs],
         dlc_unused=[name for package, name in DLC_PACKAGES.items() if package in loaded_dlcs and package not in save_dlcs],
     )
+
+
+MOD_LIST_FORMAT = "progression-launcher-mod-list"
+
+
+def mod_lists_folder() -> Path:
+    """Where Export list suggests saving, and where Import list > From export file opens: a Mod lists
+    folder beside the launcher's settings."""
+    return app_data_dir() / "Mod lists"
+
+
+def write_mod_list_export(path: Path, mods: list[tuple[str, str, str]], game_version: str = "") -> None:
+    """Export list: write the Active list in load order as JSON. mods holds
+    (package ID, Workshop ID or "", name) per entry, DLC included."""
+    data = {
+        "format": MOD_LIST_FORMAT,
+        "version": 1,
+        "exported": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "gameVersion": game_version,
+        "mods": [{"packageId": package, "steamId": steam, "name": name} for package, steam, name in mods],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+
+
+def read_mod_list_export(path: Path) -> SaveModList:
+    """Read a file from Export list in the same shape as a save's header, so the same plan and review apply."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path.name} isn't a mod list saved by the launcher ({exc}).") from exc
+    if not isinstance(data, dict) or data.get("format") != MOD_LIST_FORMAT or not isinstance(data.get("mods"), list):
+        raise ValueError(f"{path.name} isn't a mod list saved by the launcher's Export list.")
+    packages: dict[str, None] = {}
+    steam: dict[str, str] = {}
+    titles: dict[str, str] = {}
+    for entry in data["mods"]:
+        if not isinstance(entry, dict):
+            continue
+        package = str(entry.get("packageId") or "").strip().lower()
+        if package.endswith(STEAM_PACKAGE_POSTFIX):
+            package = package[: -len(STEAM_PACKAGE_POSTFIX)]
+        if not package or package in packages:
+            continue
+        packages[package] = None
+        steam_id = str(entry.get("steamId") or "").strip()
+        if steam_id.isdigit() and steam_id.strip("0"):
+            steam[package] = steam_id
+        name = str(entry.get("name") or "").strip()
+        if name:
+            titles[package] = name
+    if not packages:
+        raise ValueError(f"{path.name} doesn't list any mods.")
+    return SaveModList(tuple(packages), steam, titles, str(data.get("gameVersion") or "").strip())

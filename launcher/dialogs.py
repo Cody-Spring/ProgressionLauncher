@@ -371,7 +371,8 @@ class PackUpdateDialog(tk.Toplevel):
     def build_rows(self) -> None:
         """Rows grouped by what caused them: Progression, then each homebrew pack. A pack title only shows
         when more than one pack changed; the window heading names a single one. Mods with nothing to do
-        fold into one line at the bottom of their part of the list."""
+        sit under a line at the bottom of their part of the list that folds them away. Every review
+        starts with them unfolded; the folded state isn't remembered."""
         self.building = True
         self.wrap_timer = None
         self.row_wrap_width = None
@@ -414,6 +415,8 @@ class PackUpdateDialog(tk.Toplevel):
                     self.bind_wheel(toggle)
                     section["toggle"] = toggle
                 self.sections.append(section)
+                if idle:
+                    self.toggle_idle(section, True)
                 self.draw_toggle(section)
         if not self.rows:
             ttk.Label(frame, text="Nothing changed.", style="RowNote.TLabel").grid(row=0, column=0, padx=14, pady=14)
@@ -446,7 +449,8 @@ class PackUpdateDialog(tk.Toplevel):
         else:
             section["idle_frame"].grid_remove()
         self.draw_toggle(section)
-        self.apply_search()
+        if not self.building:
+            self.apply_search()
 
     def build_row_widgets(self, frame, rows: list[PackUpdateRow], line: int) -> int:
         for row in rows:

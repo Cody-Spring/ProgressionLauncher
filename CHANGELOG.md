@@ -2,6 +2,9 @@
 
 ## Changes from Original
 
+- Add Export list under the lists. It saves the Active list to a file, by default in the launcher's own Mod lists folder (beside its settings), without touching ModsConfig.xml.
+- Load list from save is now Import list..., with two choices: From save (the same save picker as before) and From export file, which loads a file from Export list through the same review window, so Active Mods then match it.
+- Remove the Sort button. Save and PLAY NOW already sort the Active list.
 - Stop downloading a second copy of a Progression mod you already have in the Mods folder under its own folder name (a hand-placed copy or one from another mod manager). The launcher now matches it by package ID, uses it, and no longer subscribes to it or downloads it with SteamCMD.
 - Catch the same mod sitting in the local Mods folder more than once, which RimWorld can't load reliably. The scan names the copies, and PLAY NOW offers to move the extras to the launcher's backup folder. Two hand-placed copies no longer stop the scan with an error.
 - PLAY NOW's "Always Enabled mod(s) are missing" error now names each mod, says whether you moved it to Active or pinned it, and why RimWorld can't load it.

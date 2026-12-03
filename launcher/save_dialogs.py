@@ -1,4 +1,4 @@
-"""Load list from save dialogs: the save picker (newest first, with match badges and search) and the change review."""
+"""Import list from save (and from an export file) dialogs: the save picker (newest first, with match badges and search) and the change review."""
 from __future__ import annotations
 
 import sys
@@ -116,7 +116,7 @@ class SavePickerDialog(tk.Toplevel):
         self.rows: list[dict] = []
         self.selected: dict | None = None
         self.search = tk.StringVar()
-        self.title("Load list from save")
+        self.title("Import list from save")
         self.configure(bg=Rim.BG)
         self.transient(app)
         self.minsize(560, 360)
@@ -264,7 +264,7 @@ class SavePickerDialog(tk.Toplevel):
 
     def browse(self) -> None:
         chosen = filedialog.askopenfilename(
-            parent=self, title="Load list from save",
+            parent=self, title="Import list from save",
             initialdir=str(self.folder if self.folder.is_dir() else Path.home()),
             filetypes=[("RimWorld saves", "*.rws"), ("All files", "*.*")],
         )
@@ -286,7 +286,7 @@ class SaveChangeRow:
 
 
 class SaveReviewDialog(tk.Toplevel):
-    """Review what Load list from save changes before it happens. Every change has a checkbox, so you can keep a
+    """Review what Import list changes before it happens. Every change has a checkbox, so you can keep a
     mod as it is; the Steam subscriptions are part of the same list. .result is None when cancelled, otherwise
     (targets, subscribe): the soft list moves to make and the Workshop IDs to subscribe to."""
 
@@ -300,11 +300,13 @@ class SaveReviewDialog(tk.Toplevel):
     FOLD_ROWS = 25
 
     def __init__(self, app, save_name: str, plan: "SaveListPlan", choices: dict[str, set[str]], *,
-                 save_version: str = "", game_version: str = "") -> None:
+                 save_version: str = "", game_version: str = "", title: str = "Import list from save",
+                 source: str = "save") -> None:
         super().__init__(app)
         self.app = app
         self.plan = plan
         self.save_name = save_name
+        self.source = source  # "save" or "list": how the text names what the mods come from.
         self.result: tuple[dict[str, str], list[str]] | None = None
         self.keep_choices = BooleanVar(value=False)
         self.rows: list[SaveChangeRow] = []
@@ -319,7 +321,7 @@ class SaveReviewDialog(tk.Toplevel):
             self.rows.append(SaveChangeRow(name, name, "missing", "Not installed and not from the Workshop", glyph="caution"))
         self.sections: list[dict] = []
 
-        self.title("Load list from save")
+        self.title(title)
         self.configure(bg=Rim.BG)
         self.transient(app)
         self.minsize(600, 380)
@@ -341,7 +343,8 @@ class SaveReviewDialog(tk.Toplevel):
         notices.columnconfigure(0, weight=1)
         line = 0
         if version_mismatch(save_version, game_version):
-            ttk.Label(notices, text=f"This save was played on RimWorld {save_version.split(' ')[0]}, and you have "
+            played = "This save was played on" if source == "save" else "This list was saved on"
+            ttk.Label(notices, text=f"{played} RimWorld {save_version.split(' ')[0]}, and you have "
                                     f"{game_version.split(' ')[0]}. Its mods may not all work on your version.",
                       style="Muted.TLabel", foreground=Rim.GOLD, wraplength=620, justify="left").grid(
                 row=line, column=0, sticky="w", pady=(10, 0))
@@ -369,7 +372,7 @@ class SaveReviewDialog(tk.Toplevel):
             keep = ttk.Checkbutton(footer, text="Keep my pins and disables", variable=self.keep_choices,
                                    command=self.keep_changed)
             keep.pack(side="left")
-            HoverTooltip(keep, lambda: "Leave the mods you pinned or disabled as they are, even where the save disagrees.")
+            HoverTooltip(keep, lambda: "Leave the mods you pinned or disabled as they are, even where the " + self.source + " disagrees.")
         self.apply_button = ttk.Button(footer, text="Load list", style="Accent.TButton", command=self.apply)
         self.apply_button.pack(side="right")
         ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=(0, 8))
@@ -524,9 +527,9 @@ class SaveReviewDialog(tk.Toplevel):
             names = [self.app.mod_change_name(item_id) for item_id in plan.dlc_skipped]
             lines.append(f"Skipped by your Skip DLC settings: {', '.join(names)}.")
         if plan.dlc_added:
-            lines.append(f"The save used {', '.join(plan.dlc_added)}, which you skip.")
+            lines.append(f"The {self.source} used {', '.join(plan.dlc_added)}, which you skip.")
         if plan.dlc_unused:
-            lines.append(f"The save didn't use {', '.join(plan.dlc_unused)}. It still loads unless you skip it.")
+            lines.append(f"The {self.source} didn't use {', '.join(plan.dlc_unused)}. It still loads unless you skip it.")
         return lines
 
     # --- choices ------------------------------------------------------------------

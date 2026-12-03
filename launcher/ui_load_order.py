@@ -1,4 +1,4 @@
-"""Rendering scan results into rows, folder watching, pins/disables/resets, Load list from save, undo, sort, save/write ModsConfig."""
+"""Rendering scan results into rows, folder watching, pins/disables/resets, Import list (save or export file), Export list, undo, save/write ModsConfig."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -25,18 +25,32 @@ from .mod_state import (
     mod_override,
     set_mod_choice,
 )
-from .saves import list_saves, plan_save_mod_list, read_save_mod_list, rimworld_saves_folder
+from .saves import (
+    SaveModList,
+    list_saves,
+    mod_lists_folder,
+    plan_save_mod_list,
+    read_mod_list_export,
+    read_save_mod_list,
+    rimworld_saves_folder,
+    write_mod_list_export,
+)
+from .system import STEAM_PACKAGE_POSTFIX
 from .save_dialogs import SavePickerDialog, SaveReviewDialog
 from .scanning import extra_mod_label, scan_with_required
 from .steamcmd import SetupCancelled, download_target_ids
 from .mods_config import write_mods_config
-from .sorting import (
-    active_mod_item_ids,
-    build_vanilla_sorted_active_list,
-    get_or_build_sort_result,
-    save_cached_sort_result,
-)
+from .sorting import active_mod_item_ids, get_or_build_sort_result
 from .widgets import background_read, mod_folder_snapshot
+
+LUDEON_TITLES = {
+    "ludeon.rimworld": "RimWorld",
+    "ludeon.rimworld.royalty": "Royalty",
+    "ludeon.rimworld.ideology": "Ideology",
+    "ludeon.rimworld.biotech": "Biotech",
+    "ludeon.rimworld.anomaly": "Anomaly",
+    "ludeon.rimworld.odyssey": "Odyssey",
+}
 
 
 class LoadOrderMixin:
@@ -121,14 +135,6 @@ class LoadOrderMixin:
             if package_id and package_id not in package_to_item:
                 package_to_item[package_id] = item_id
 
-        ludeon_titles = {
-            "ludeon.rimworld": "RimWorld",
-            "ludeon.rimworld.royalty": "Royalty",
-            "ludeon.rimworld.ideology": "Ideology",
-            "ludeon.rimworld.biotech": "Biotech",
-            "ludeon.rimworld.anomaly": "Anomaly",
-            "ludeon.rimworld.odyssey": "Odyssey",
-        }
         rows: list[ModRow] = []
         for position, package_id in enumerate(sort_result.package_ids, start=1):
             package_id = package_id.lower()
@@ -149,7 +155,7 @@ class LoadOrderMixin:
                 label = f"{item_id}  {title}  [{package_id}]"
             else:
                 source = "Game"
-                title = ludeon_titles.get(package_id, package_id)
+                title = LUDEON_TITLES.get(package_id, package_id)
                 label = f"{title}  [{package_id}]"
             rows.append((str(position), source, label, item_id))
 
@@ -356,23 +362,39 @@ class LoadOrderMixin:
         if self.change_mod_overrides(moved, "default", "Reset to Progression"):
             self.progress(f"Reset to Progression: moved {len(moved)} mod(s) back. Pins and disables were kept. Ctrl+Z undoes this.")
 
-    def load_list_from_save(self) -> None:
-        """Bottom bar > Load list from save: pick a save in the launcher's save picker, review the changes, then
-        Active Mods hold the mods that save was played with. Pack mods it didn't use move to Inactive, extras it
-        used move to Active, and mods it used that you don't have can be subscribed. One Ctrl+Z undoes it."""
+    def show_import_list_menu(self) -> None:
+        """Bottom bar > Import list...: a small menu under the button with From save and From export file."""
+        button = self.import_list_button
+        try:
+            self.import_list_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            self.import_list_menu.grab_release()
+
+    def import_list_ready(self, title: str) -> tuple[ScanResult, dict[str, set[str]]] | None:
+        """The scan result and saved mod choices an import works from, or None (and a message) when it can't start."""
         if self._busy:
-            self.progress("Wait for the current operation before loading a list from a save.")
-            return
+            self.progress("Wait for the current operation before importing a mod list.")
+            return None
         result = self.current_result
         if not result:
             messagebox.showinfo("Scan first", "Wait for the mod lists to load, then try again.", parent=self)
-            return
+            return None
         try:
-            choices = load_mod_choices()
+            return result, load_mod_choices()
         except (OSError, ValueError) as exc:
-            self.progress(f"Load list from save: {exc}")
-            messagebox.showerror("Load list from save", str(exc), parent=self)
+            self.progress(f"{title}: {exc}")
+            messagebox.showerror(title, str(exc), parent=self)
+            return None
+
+    def load_list_from_save(self) -> None:
+        """Import list... > From save: pick a save in the launcher's save picker, review the changes, then
+        Active Mods hold the mods that save was played with. Pack mods it didn't use move to Inactive, extras it
+        used move to Active, and mods it used that you don't have can be subscribed. One Ctrl+Z undoes it."""
+        title = "Import list from save"
+        ready = self.import_list_ready(title)
+        if not ready:
             return
+        result, choices = ready
         folder = rimworld_saves_folder(Path(self.mods_config_path.get().strip() or result.mods_config_path))
         game_version = result.game_version or ""
         picker = SavePickerDialog(self, folder, list_saves(folder),
@@ -384,12 +406,39 @@ class LoadOrderMixin:
         try:
             save = read_save_mod_list(path)
         except (OSError, ValueError) as exc:
-            self.progress(f"Load list from save: {exc}")
-            messagebox.showerror("Load list from save", str(exc), parent=self)
+            self.progress(f"{title}: {exc}")
+            messagebox.showerror(title, str(exc), parent=self)
             return
-        plan = plan_save_mod_list(result, save, choices)
+        self.apply_imported_list(result, save, choices, path.stem, title, "save", game_version)
+
+    def load_list_from_export(self) -> None:
+        """Import list... > From export file: open a file from Export list, review the changes the same way
+        as a save, then Active Mods hold the mods in that file."""
+        title = "Import list from export file"
+        ready = self.import_list_ready(title)
+        if not ready:
+            return
+        result, choices = ready
+        folder = mod_lists_folder()
+        chosen = filedialog.askopenfilename(
+            parent=self, title=title, initialdir=str(folder) if folder.is_dir() else None,
+            filetypes=[("Mod list", "*.json"), ("All files", "*.*")])
+        if not chosen:
+            return
+        path = Path(chosen)
+        try:
+            mods = read_mod_list_export(path)
+        except (OSError, ValueError) as exc:
+            self.progress(f"{title}: {exc}")
+            messagebox.showerror(title, str(exc), parent=self)
+            return
+        self.apply_imported_list(result, mods, choices, path.stem, title, "list", result.game_version or "")
+
+    def apply_imported_list(self, result: ScanResult, mods: SaveModList, choices: dict[str, set[str]], name: str,
+                            title: str, source: str, game_version: str) -> None:
+        """Plan the soft list moves, show the review, then make them (and subscribe) as one Ctrl+Z step."""
+        plan = plan_save_mod_list(result, mods, choices)
         self.save_mod_titles.update(plan.to_subscribe)
-        name = path.stem
 
         def plural(count: int, word: str = "mod") -> str:
             return f"{count:,} {word}{'s' if count != 1 else ''}"
@@ -400,10 +449,11 @@ class LoadOrderMixin:
             if plan.not_found:
                 message += f" {plural(len(plan.not_found))} it used can't be found: {', '.join(plan.not_found[:6])}" + (
                     f" and {len(plan.not_found) - 6} more" if len(plan.not_found) > 6 else "") + "."
-            self.progress(f"Load list from save: {message}")
+            self.progress(f"{title}: {message}")
             return
 
-        review = SaveReviewDialog(self, name, plan, choices, save_version=save.game_version, game_version=game_version)
+        review = SaveReviewDialog(self, name, plan, choices, save_version=mods.game_version, game_version=game_version,
+                                  title=title, source=source)
         self.wait_window(review)
         if review.result is None:
             return
@@ -570,28 +620,55 @@ class LoadOrderMixin:
             else:
                 os.environ["STEAMCMD"] = old_env
 
-    def sort_mod_list(self) -> None:
-        """Sort the Active list again from scratch. It does not write ModsConfig.xml; Save does."""
+    def active_list_entries(self, result: ScanResult, sort_result: SortResult) -> list[tuple[str, str, str]]:
+        """The Active list in load order as (package ID, Workshop ID or "", name), DLC included."""
+        package_to_item: dict[str, str] = {}
+        for item_id in active_mod_item_ids(result):
+            package_id = result.installed_package_ids.get(item_id, "").lower()
+            if package_id and package_id not in package_to_item:
+                package_to_item[package_id] = item_id
+        entries: list[tuple[str, str, str]] = []
+        for package_id in sort_result.package_ids:
+            package_id = package_id.lower()
+            if package_id.endswith(STEAM_PACKAGE_POSTFIX):
+                package_id = package_id[: -len(STEAM_PACKAGE_POSTFIX)]
+            item_id = package_to_item.get(package_id, "")
+            name = self.mod_change_name(item_id) if item_id else LUDEON_TITLES.get(package_id, package_id)
+            entries.append((package_id, item_id if item_id.isdigit() else "", name))
+        return entries
+
+    def export_current_list(self) -> None:
+        """Bottom bar > Export list: write the Active list to a file (by default in the launcher's Mod lists
+        folder) that Import list... > From export file can load back. ModsConfig.xml isn't touched."""
+        title = "Export list"
         result = self.current_result
         if not result or self._busy:
+            if not result:
+                messagebox.showinfo("Scan first", "Wait for the mod lists to load, then try again.", parent=self)
             return
-
-        def worker() -> None:
-            try:
-                before = self.current_sort_result.package_ids if self.current_sort_result else None
-                sort_result = build_vanilla_sorted_active_list(result)
-                save_cached_sort_result(result, sort_result)
-                moved = "the order did not change" if before == sort_result.package_ids else "the order changed"
-                self.progress(f"Sorted {len(sort_result.package_ids)} active mods by dependencies and load rules; {moved}. Save writes it to ModsConfig.xml.")
-                if result is self.current_result:
-                    self.current_sort_result = sort_result
-                    self.after(0, lambda: self.render_result(result, sort_result))
-            except (RuntimeError, OSError, ValueError) as exc:
-                self.progress(f"Sort failed: {exc}")
-                error = str(exc)
-                self.after(0, lambda: messagebox.showerror("Sort failed", error))
-
-        self.run_busy_worker("Sorting load order...", worker)
+        folder = mod_lists_folder()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        chosen = filedialog.asksaveasfilename(
+            parent=self, title=title, initialdir=str(folder) if folder.is_dir() else None,
+            initialfile=f"Mod list {_dt.date.today():%Y-%m-%d}.json", defaultextension=".json",
+            filetypes=[("Mod list", "*.json"), ("All files", "*.*")])
+        if not chosen:
+            return
+        path = Path(chosen)
+        try:
+            sort_result = (self.current_sort_result if self.current_sort_result is not None
+                           else get_or_build_sort_result(result, self.progress))
+            entries = self.active_list_entries(result, sort_result)
+            write_mod_list_export(path, entries, result.game_version or "")
+        except (RuntimeError, OSError, ValueError) as exc:
+            self.progress(f"{title} failed: {exc}")
+            messagebox.showerror(title, str(exc), parent=self)
+            return
+        count = sum(1 for package_id, _steam, _name in entries if not package_id.startswith("ludeon.rimworld"))
+        self.progress(f"Saved the Active list ({count:,} mods) to {path}. Import list... > From export file loads it back.")
 
     def save_mod_list(self) -> None:
         self.write_config()

@@ -194,7 +194,7 @@ class TasksMixin:
         self.operation_label.grid()
         self.pack_update_button.state(["disabled"])
         self.refresh_button.set_enabled(False)
-        for button in (self.save_button, self.sort_button, self.load_save_button):
+        for button in (self.save_button, self.export_list_button, self.import_list_button):
             button.state(["disabled"])
         self.update_button.configure(state="disabled")
         self.update_reset_pack_button()
@@ -232,7 +232,7 @@ class TasksMixin:
         self.summary_label.grid()
         self.pack_update_button.state(["!disabled"])
         self.refresh_button.set_enabled(True)
-        for button in (self.save_button, self.sort_button, self.load_save_button):
+        for button in (self.save_button, self.export_list_button, self.import_list_button):
             button.state(["!disabled"])
         if self.launcher_update:
             self.update_button.configure(state="normal")

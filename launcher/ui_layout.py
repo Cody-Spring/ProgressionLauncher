@@ -366,21 +366,23 @@ class LayoutMixin:
         bottom_bar.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         legend = ttk.Frame(bottom_bar)
         legend.pack(side="left")
-        # Save and Sort act on the lists, so they sit under them. Undo has no button; Ctrl+Z still works.
+        # Save, Export list and Import list act on the lists, so they sit under them. Undo has no button; Ctrl+Z still works.
         self.bind("<Control-z>", self.undo_shortcut)
         if sys.platform == "darwin":
             self.bind("<Command-z>", self.undo_shortcut)
         self.save_button = ttk.Button(bottom_bar, text="Save", command=self.save_mod_list, style="CompactAccent.TButton", width=0)
         self.save_button.pack(side="right")
         HoverTooltip(self.save_button, lambda: "Save the Active list to RimWorld's ModsConfig.xml in this order, without starting the game.")
-        self.sort_button = ttk.Button(bottom_bar, text="Sort", command=self.sort_mod_list, style="Compact.TButton", width=0)
-        self.sort_button.pack(side="right", padx=(0, 6))
-        HoverTooltip(self.sort_button, lambda: "Sort the Active list again by dependencies and load rules. Save writes the new order.")
-        self.load_save_button = ttk.Button(bottom_bar, text="Load list from save", command=self.load_list_from_save,
-                                           style="Compact.TButton", width=0)
-        self.load_save_button.pack(side="right", padx=(0, 6))
-        HoverTooltip(self.load_save_button, lambda: "Pick a RimWorld save. Active Mods then hold the mods that save was played with, "
-                     "and the rest move to Inactive.\nMods it used that you don't have can be subscribed. Ctrl+Z undoes it.")
+        self.export_list_button = ttk.Button(bottom_bar, text="Export list", command=self.export_current_list,
+                                             style="Compact.TButton", width=0)
+        self.export_list_button.pack(side="right", padx=(0, 6))
+        HoverTooltip(self.export_list_button, lambda: "Save the Active list to a file you can import later with Import list... > "
+                     "From export file,\nor share with someone else. It doesn't change ModsConfig.xml.")
+        self.import_list_button = ttk.Button(bottom_bar, text="Import list...", command=self.show_import_list_menu,
+                                             style="Compact.TButton", width=0)
+        self.import_list_button.pack(side="right", padx=(0, 6))
+        HoverTooltip(self.import_list_button, lambda: "Make Active Mods match a RimWorld save or a file from Export list. "
+                     "The rest move to Inactive.\nYou review the changes first, mods you don't have can be subscribed, and Ctrl+Z undoes it.")
         self.pending_label = ttk.Label(bottom_bar, text="", foreground="#f2b35d")
         self.pending_label.pack(side="right", padx=(0, 10))
         HoverTooltip(self.pending_label, lambda: "The lists show your next launch. Save or Play Now writes them to RimWorld's ModsConfig.xml." if self.pending_label.cget("text") else "")
@@ -412,6 +414,11 @@ class LayoutMixin:
         self.mod_context_menu = tk.Menu(self, tearoff=False, bg=Rim.TOOLTIP, fg=Rim.TEXT, activebackground=Rim.SELECT, activeforeground=Rim.TEXT,
                                         disabledforeground=Rim.DIM, font=(UI_FONT, 10), relief="flat", borderwidth=1,
                                         activeborderwidth=0)
+        self.import_list_menu = tk.Menu(self, tearoff=False, bg=Rim.TOOLTIP, fg=Rim.TEXT, activebackground=Rim.SELECT, activeforeground=Rim.TEXT,
+                                        disabledforeground=Rim.DIM, font=(UI_FONT, 10), relief="flat", borderwidth=1,
+                                        activeborderwidth=0)
+        self.import_list_menu.add_command(label="From save", command=self.load_list_from_save)
+        self.import_list_menu.add_command(label="From export file", command=self.load_list_from_export)
         self.mod_selection_changed(self.selected_tree)
         self.progress("Ready. Mod lists preview your next live launch. Save writes the list without launching.")
 
