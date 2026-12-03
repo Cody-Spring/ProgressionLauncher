@@ -1,6 +1,7 @@
 """Workshop manifests (acf), broken subscriptions, re-subscribe, and Steam download tracking from logs."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -177,6 +178,12 @@ def steam_client_acf_path(workshop_path: Path) -> Path:
 
 STEAM_DOWNLOAD_STALL_SECONDS = 180      # No sign of Steam working on the mods for this long: it's stuck.
 STEAM_DOWNLOAD_BLIND_STALL_SECONDS = 300  # The same, when Steam's logs couldn't be found.
+# Steam fetches its subscription list from its servers the moment a mod is subscribed. When that list
+# hasn't caught up yet, Steam drops the mod again ("removing unsubscribed item") right after the
+# subscribe. Subscribing again a few seconds later usually sticks; each further try waits longer.
+STEAM_UNDONE_RETRY_SECONDS = (10, 30, 60)
+STEAM_UNDONE_AGAIN_TEXT = ("Steam kept undoing the subscription because its servers hadn't caught up yet. "
+                           "Wait a minute and subscribe again, or restart Steam")
 _STEAM_LOG_TIME = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]\s*(.*)$")
 _STEAM_LOG_ITEM_PATH = re.compile(r"[\\/]" + APP_ID + r"[\\/](\d+)(?:[\\/]|\"|$)")
 
@@ -305,11 +312,14 @@ def steam_download_error_text(reason: str) -> str:
 @dataclass
 class SteamDownload:
     item_id: str
-    state: str = "queued"  # queued, downloading, waiting, done, failed, dropped
+    state: str = "queued"  # queued, downloading, waiting, undone, done, failed, dropped
     manifest: str = ""
     staged: int = -1
     total: int = 0
     error: str = ""
+    subscribed: bool = False  # Steam logged the subscribe, so dropping it now means Steam undid it.
+    resubscribes: int = 0     # Times subscribed again after Steam undid it.
+    retry_at: float = 0.0     # When to subscribe again, on the tracker's clock (state "undone").
 
 
 class SteamDownloadTracker:
@@ -330,6 +340,7 @@ class SteamDownloadTracker:
         self.last_activity = clock()
         self.retry_at: float | None = None  # Wall-clock time Steam said it would try again.
         self.last_error = ""
+        self.newly_undone: list[str] = []
         self.lock = threading.Lock()
 
     @property
@@ -344,7 +355,7 @@ class SteamDownloadTracker:
         with self.lock:
             for item_id in item_ids:
                 download = self.items.get(item_id)
-                if download is None or download.state in {"done", "failed", "dropped"}:
+                if download is None or download.state in {"undone", "done", "failed", "dropped"}:
                     self.items[item_id] = SteamDownload(item_id, total=(sizes or {}).get(item_id, 0))
                 elif sizes and sizes.get(item_id):
                     download.total = sizes[item_id]
@@ -363,12 +374,45 @@ class SteamDownloadTracker:
                     self.items[item_id].state = "dropped"
 
     def waiting_ids(self) -> list[str]:
+        """Mods still on their way, including those waiting to be subscribed again."""
         with self.lock:
-            return [item_id for item_id, download in self.items.items() if download.state in {"queued", "downloading", "waiting"}]
+            return [item_id for item_id, download in self.items.items()
+                    if download.state in {"queued", "downloading", "waiting", "undone"}]
 
     @property
     def active(self) -> bool:
         return bool(self.waiting_ids())
+
+    def take_undone(self) -> list[str]:
+        """Mods Steam undid the subscription to since the last call."""
+        with self.lock:
+            undone, self.newly_undone = self.newly_undone, []
+        return undone
+
+    def due_resubscribes(self) -> list[str]:
+        """Mods Steam undid whose wait is over. They count as queued again from here, so the caller
+        must subscribe to them now (or fail() them)."""
+        with self.lock:
+            now = self.clock()
+            due = [download for download in self.items.values() if download.state == "undone" and now >= download.retry_at]
+            for download in due:
+                download.state, download.staged = "queued", -1
+                download.resubscribes += 1
+            if due:
+                self.last_activity = now
+            return [download.item_id for download in due]
+
+    def seconds_to_retry(self, item_id: str) -> int:
+        """Whole seconds until a mod Steam undid is subscribed again (at least 1)."""
+        download = self.items.get(item_id)
+        return max(1, math.ceil(download.retry_at - self.clock())) if download is not None else 0
+
+    def fail(self, item_ids, reason: str) -> None:
+        with self.lock:
+            for item_id in item_ids:
+                download = self.items.get(item_id)
+                if download is not None and download.state not in {"done", "failed", "dropped"}:
+                    download.state, download.error = "failed", reason
 
     def results(self) -> tuple[list[str], dict[str, str]]:
         """(arrived IDs, failure text by ID)."""
@@ -390,8 +434,30 @@ class SteamDownloadTracker:
             download.state = "failed"
             download.error = steam_download_error_text(reason)
 
+    def _undone(self, download: SteamDownload) -> None:
+        """Steam dropped a mod right after subscribing to it."""
+        download.subscribed = False
+        if download.resubscribes >= len(STEAM_UNDONE_RETRY_SECONDS):
+            download.state, download.error = "failed", STEAM_UNDONE_AGAIN_TEXT
+        else:
+            download.state = "undone"
+            download.retry_at = self.clock() + STEAM_UNDONE_RETRY_SECONDS[download.resubscribes]
+        self.newly_undone.append(download.item_id)
+
     def _workshop_line(self, stamp: str, message: str) -> bool:
         """One workshop_log.txt line for RimWorld. Returns True when it shows Steam working on our mods."""
+        found = re.search(r"(Subscribed to|Unsubscribed from|removing unsubscribed) item (\d+)", message)
+        if found:
+            download = self.items.get(found[2])
+            if download is None:
+                return False
+            if found[1] == "Subscribed to":
+                download.subscribed = True
+            elif found[1] == "Unsubscribed from":
+                download.subscribed = False  # The launcher's own unsubscribe (re-subscribing a broken mod), not Steam undoing.
+            elif download.subscribed and download.state in {"queued", "downloading", "waiting", "done"}:
+                self._undone(download)
+            return True
         found = re.search(r"changed cached item (\d+), new manifest (\d+)", message)
         if found:
             if found[1] in self.items:
@@ -399,7 +465,7 @@ class SteamDownloadTracker:
                 self.manifests[found[2]] = found[1]
                 return True
             return False
-        found = re.search(r"(?:Download item|Subscribed to item|added subscribed item|requested item) (\d+)", message)
+        found = re.search(r"(?:Download item|added subscribed item|requested item) (\d+)", message)
         if found:
             return found[1] in self.items
         if message.startswith("Starting Workshop download job"):
@@ -558,6 +624,8 @@ class SteamDownloadTracker:
                 return "Downloading · Waiting for Steam to start"
             if download.state == "done":
                 return "Downloaded · The lists refresh when Steam finishes"
+            if download.state == "undone":
+                return f"Steam undid the subscription · Subscribing again in {self.seconds_to_retry(item_id)}s"
             return ""
 
     def marks(self) -> dict[str, str]:
@@ -567,7 +635,12 @@ class SteamDownloadTracker:
         with self.lock:
             tracked = [download for download in self.items.values() if download.state != "dropped"]
             waiting = [download for download in tracked if download.state in {"queued", "downloading", "waiting"}]
+            undone = [download.item_id for download in tracked if download.state == "undone"]
             if not waiting:
+                if undone:
+                    soonest = min(self.seconds_to_retry(item_id) for item_id in undone)
+                    return (f"Steam undid {len(undone)} subscription{'s' if len(undone) != 1 else ''} · "
+                            f"Subscribing again in {soonest}s…")
                 return ""
             arrived = sum(1 for download in tracked if download.state == "done")
             text = f"Steam is downloading {len(waiting)} mod{'s' if len(waiting) != 1 else ''}"
@@ -579,6 +652,8 @@ class SteamDownloadTracker:
                 text += f" · {min(99, int(staged * 100 / sum(download.total for download in sized)))}%"
             if all(download.state == "waiting" for download in waiting):
                 text += " · " + self._retry_text()
+            if undone:
+                text += f" · {len(undone)} to subscribe again"
             return text + "…"
 
 

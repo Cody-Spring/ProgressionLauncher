@@ -385,6 +385,18 @@ class SteamActionsMixin:
             self.progress(f"Couldn't follow Steam's download ({exc}). The lists refresh when the mods arrive.")
             tracker.drop(tracker.waiting_ids())
             changed = True
+        for item_id in tracker.take_undone():
+            self.download_reported.discard(item_id)  # It can still arrive or fail after the next subscribe.
+            if tracker.items[item_id].state == "undone":
+                wait = tracker.seconds_to_retry(item_id)
+                self.progress(f"Steam undid the subscription to {self.mod_change_name(item_id)} ({item_id})"
+                              + (" right after it was made, because its servers hadn't caught up yet."
+                                 if not tracker.items[item_id].resubscribes else " again.")
+                              + f" Subscribing again in {wait} seconds.")
+        due = tracker.due_resubscribes()
+        if due:
+            self.subscribe_again(tracker, due)
+            changed = True
         done, failed = tracker.results()
         for item_id in done:
             if item_id not in self.download_reported:
@@ -397,6 +409,23 @@ class SteamActionsMixin:
                 self.steam_failures.append(f"{self.mod_change_name(item_id)}: {reason}.")
         marks, summary = tracker.marks(), tracker.summary()
         self.after(0, lambda: self.show_download_status(marks, summary, changed))
+
+    def subscribe_again(self, tracker: SteamDownloadTracker, item_ids: list[str]) -> None:
+        """Worker: subscribe once more to mods Steam dropped right after the first subscribe, and ask Steam
+        to download them now (it often puts off downloads for a few minutes after dropping one)."""
+        game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
+        try:
+            results = steam_ugc_request(game_root, "redownload", item_ids).get("results", {})
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            tracker.fail(item_ids, f"Steam undid the subscription, and subscribing again failed ({exc})")
+            return
+        for item_id in item_ids:
+            entry = results.get(item_id, {})
+            if entry.get("result") == STEAM_RESULT_OK:
+                self.progress(f"Subscribed to {self.mod_change_name(item_id)} ({item_id}) on Steam again and asked Steam to download it now.")
+            else:
+                tracker.fail([item_id], "Steam undid the subscription, and subscribing again failed: "
+                             + (entry.get("error") or f"Steam result {entry.get('result', 0)}"))
 
     def show_download_status(self, marks: dict[str, str], summary: str, changed: bool) -> None:
         previous, self.download_marks = self.download_marks, marks
