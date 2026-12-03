@@ -256,6 +256,9 @@ def load_settings() -> dict[str, object]:
     action = payload.get("missing_mods_action")
     settings["missing_mods_action"] = action if action in MISSING_MOD_ACTIONS else "ask"
     settings["confirm_removal"] = payload.get("confirm_removal") is not False
+    size = payload.get("review_window_size")
+    if isinstance(size, str) and re.fullmatch(r"\d{2,5}x\d{2,5}", size):
+        settings["review_window_size"] = size
     return settings
 
 

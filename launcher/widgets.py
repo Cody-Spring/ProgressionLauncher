@@ -17,6 +17,7 @@ try:
 except ImportError:
     Image = None
 
+from .system import mod_folder_key
 from .theme import Rim, UI_FONT, rim_shape_image, ui_glyph
 
 
@@ -437,8 +438,9 @@ def mod_folder_snapshot(folders) -> frozenset[tuple[str, str]]:
     """The mod folder names inside each folder. A new or deleted mod shows up as a change."""
     names: set[tuple[str, str]] = set()
     for folder in folders:
-        if not folder:
+        if not folder or not str(folder).strip():
             continue
+        folder = mod_folder_key(folder)
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:

@@ -199,3 +199,8 @@ STEAM_PACKAGE_POSTFIX = "_steam"
 LOCAL_METADATA_CACHE_PATH = app_data_dir() / "local_metadata_cache.json"
 SORT_CACHE_PATH = app_data_dir() / "sort_cache.json"
 STEAM_API_SEMAPHORE = threading.BoundedSemaphore(4)
+
+
+def mod_folder_key(folder) -> str:
+    """One spelling per folder (slashes, trailing slash), so the scan and the folder watch compare equal."""
+    return str(Path(str(folder).strip()))

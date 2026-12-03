@@ -80,8 +80,8 @@ class LoadOrderMixin:
             self.after(FOLDER_WATCH_INTERVAL_MS, self.watch_mod_folders)
 
     def load_installed_on_startup(self) -> None:
-        workshop = Path(self.workshop_path.get())
-        local_mods = Path(self.local_mods_path.get())
+        workshop = Path(self.workshop_path.get().strip())
+        local_mods = Path(self.local_mods_path.get().strip())
         config = Path(self.mods_config_path.get())
         exclude_cosmetics = self.exclude_cosmetics.get()
         excluded_dlcs = self.selected_excluded_dlcs()

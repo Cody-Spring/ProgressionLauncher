@@ -238,7 +238,7 @@ with tempfile.TemporaryDirectory() as temp:
             ui.update()
         review = ui.pack_changes_dialog
         assert [row.item_id for row in review.rows] == ['2'] and review.rows[0].kind == 'removed' and review.rows[0].state == 'todo'
-        assert [w.cget('text') for w in review.rows[0].widgets['actions'].winfo_children()] == ['Unsubscribe and Delete']
+        assert [w.cget('text') for w in review.rows[0].widgets['actions'].winfo_children()] == ['Disable', 'Unsubscribe and Delete']
         assert 'LEAVING YOUR LIST · 1' in texts(review.list_frame)
         review.destroy()
         ui.current_result = ui.scan_paths_with_required(plain, lambda _m: None)
@@ -278,9 +278,9 @@ with tempfile.TemporaryDirectory() as temp:
         ui.pack_update_button_clicked()
         ui.update()
         review = ui.pack_changes_dialog
-        assert review.heading.cget('text') == 'Your homebrew packs changed on Steam'
         assert [(row.item_id, row.source) for row in review.rows] == [('20', '500')]
-        assert 'HOMEBREW · EXTRA FUN · ADD TO PROGRESSION' in texts(review.list_frame), 'Homebrew changes sit under their pack'
+        assert review.heading.cget('text') == 'Extra Fun changed on Steam', 'A single pack is named in the heading'
+        assert 'HOMEBREW · EXTRA FUN · ADD TO PROGRESSION' not in texts(review.list_frame), 'No repeated pack title for one pack'
         assert {'Apply update', 'Not now'} <= set(texts(review))
         review.apply_update()
         for _ in range(100):
@@ -324,7 +324,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert 'Unlinked Extra Fun' in ui.homebrew_status.cget('text')
         review = getattr(ui, 'pack_changes_dialog', None)
         assert review is not None and review.winfo_exists(), 'Kilo is installed, so the review offers to delete it'
-        assert 'HOMEBREW · EXTRA FUN · ADD TO PROGRESSION' in texts(review.list_frame), 'An unlinked pack keeps its name in the review'
+        assert review.heading.cget('text') == 'Unlinked Extra Fun', 'An unlinked pack keeps its name in the review'
         assert {row.item_id for row in review.rows if row.kind == 'removed'} >= {'10'}
         assert {row.source for row in review.rows} == {'500'}
         review.destroy()

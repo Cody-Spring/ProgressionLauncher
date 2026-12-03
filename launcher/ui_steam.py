@@ -240,8 +240,8 @@ class SteamActionsMixin:
             return
         self.run_mod_removal(targets, subscribed)
 
-    def ask_removal(self, title: str, message: str) -> bool:
-        dialog = RemoveConfirmDialog(self, title, message, title)
+    def ask_removal(self, title: str, message: str, parent=None) -> bool:
+        dialog = RemoveConfirmDialog(parent or self, title, message, title)
         self.wait_window(dialog)
         if dialog.result and dialog.dont_ask.get():
             self.confirm_removal.set(False)

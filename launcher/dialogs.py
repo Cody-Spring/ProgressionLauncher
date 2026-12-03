@@ -5,11 +5,13 @@ import queue
 import sys
 import time
 import tkinter as tk
+import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
 from tkinter import BooleanVar, messagebox, ttk
 
-from .theme import Rim, ui_glyph
+from .config import WORKSHOP_URL
+from .theme import UI_FONT, Rim, ui_glyph
 
 
 class UnavailableModsDialog(tk.Toplevel):
@@ -169,6 +171,7 @@ class PackUpdateRow:
         self.done_action = ""
         self.action = ""
         self.source = "progression"   # "progression" or the homebrew collection ID behind this change
+        self.subscribed = False
         self.widgets: dict[str, object] = {}
 
     @property
@@ -181,21 +184,22 @@ class PackUpdateRow:
 
 
 class PackUpdateDialog(tk.Toplevel):
-    """Review a Progression update one mod at a time.
+    """Review a Progression or homebrew pack change one mod at a time.
 
     Each added mod can be subscribed on Steam or downloaded as a local copy, and each removed mod
-    unsubscribed and deleted, right here, with a spinner while it works and a tick when it is done.
-    Nothing changes in the mod lists until Apply update, so a save in progress keeps its load order.
+    unsubscribed and deleted, or just disabled, right here, with a spinner while it works and a tick when
+    it is done. The bulk buttons at the top do one kind of change for every mod that needs it. Before
+    Apply update nothing changes in the mod lists, so a save in progress keeps its load order.
     """
 
     SPIN_MS = 70
     POLL_MS = 1500
     STEAM_WAIT_SECONDS = 20 * 60
-    # Each section lists this many rows (the ones with something to do first). Apply all changes
-    # still covers the rest, so a pack switch with hundreds of mods stays quick to open.
-    MAX_ROWS = 40
-    # Removing this many installed mods at once asks first.
-    CONFIRM_REMOVALS = 10
+    # Steam jobs run in batches this big, so Stop can cancel the rest of a long bulk run.
+    BATCH = 10
+    # The search box shows once the list is longer than this.
+    SEARCH_ROWS = 15
+    ACTION_VERBS = {"remove": "Removing", "subscribe": "Subscribing", "download": "Downloading", "disable": "Disabling"}
 
     def __init__(self, app, added: list["WorkshopItem"], removed: list["WorkshopItem"], *, applied: bool = False,
                  sources: dict[str, str] | None = None, groups: dict[str, str] | None = None,
@@ -206,11 +210,15 @@ class PackUpdateDialog(tk.Toplevel):
         self.custom_heading = heading
         # Section titles: Progression first, then each homebrew pack in the order given.
         self.groups = {"progression": "PROGRESSION", **(groups or {})}
-        self.auto_apply = False
+        try:
+            self.pack_names = {pack.collection_id: pack.title for pack in load_homebrew_packs()}
+        except (OSError, ValueError):
+            self.pack_names = {}
         self.spin_angle = 0
         self.spin_after: str | None = None
         self.jobs: "queue.Queue[tuple[str, PackUpdateRow]]" = queue.Queue()
         self.queue_running = False
+        self.run_rows: list[PackUpdateRow] = []  # The rows started since the dialog was last idle.
         result = app.current_result
         self.installed = set(result.installed_ids) if result is not None else set()
         self.pinned = load_always_enabled_ids()
@@ -220,17 +228,18 @@ class PackUpdateDialog(tk.Toplevel):
             if row.source not in self.groups:
                 self.groups[row.source] = "HOMEBREW"
             self.classify(row)
-        self.hidden_labels: list[tuple[ttk.Label, list[PackUpdateRow]]] = []
+        self.sections: list[dict] = []
+        self.search = tk.StringVar()
 
         only_homebrew = bool(self.rows) and all(row.source != "progression" for row in self.rows)
         self.title("Homebrew packs" if only_homebrew else "Progression updated" if applied else "Progression update")
         self.configure(bg=Rim.BG)
         self.transient(app)
-        self.minsize(560, 360)
+        self.minsize(600, 380)
         body = ttk.Frame(self, padding=(20, 18, 20, 16))
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(2, weight=1)
+        body.rowconfigure(3, weight=1)
 
         top = ttk.Frame(body)
         top.grid(row=0, column=0, sticky="ew")
@@ -239,16 +248,42 @@ class PackUpdateDialog(tk.Toplevel):
         self.heading.grid(row=0, column=0, sticky="w")
         self.summary = ttk.Label(top, style="Muted.TLabel")
         self.summary.grid(row=1, column=0, sticky="w", pady=(2, 0))
-        self.apply_all_button = ttk.Button(top, text="Apply all changes", style="Accent.TButton", command=self.apply_all)
-        self.apply_all_button.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
-        HoverTooltip(self.apply_all_button, self.apply_all_tooltip)
+        # A thin bar under the summary while a bulk job runs.
+        self.progress_bar = tk.Canvas(top, height=4, bg=Rim.BG, highlightthickness=0, bd=0)
+        self.progress_bar.bind("<Configure>", lambda _event: self.draw_progress())
+
+        # Search on the left, the bulk buttons on the right. Each bulk button shows only when it has work.
+        bar = ttk.Frame(body)
+        bar.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        self.search_entry = ttk.Entry(bar, textvariable=self.search, width=26)
+        if len(self.rows) > self.SEARCH_ROWS:
+            self.search_entry.pack(side="left")
+            HoverTooltip(self.search_entry, lambda: "Type part of a mod's name to find it in the list.")
+            self.search_hint = tk.Label(bar, text="Search mods", bg=Rim.FIELD, fg=Rim.MUTED, bd=0, font=(UI_FONT, 10))
+            self.search_hint.place(in_=self.search_entry, x=8, rely=0.5, anchor="w")
+            self.search_hint.bind("<Button-1>", lambda _event: self.search_entry.focus_set())
+            self.search.trace_add("write", lambda *_args: self.search_changed())
+        self.bulk_frame = ttk.Frame(bar)
+        self.bulk_frame.pack(side="right")
+        self.stop_button = ttk.Button(self.bulk_frame, text="Stop", command=self.stop)
+        HoverTooltip(self.stop_button, lambda: "Cancel the mods that haven't started yet. Mods already being worked on finish.")
+        self.remove_all_button = ttk.Button(self.bulk_frame, style="Accent.TButton", command=self.remove_all)
+        HoverTooltip(self.remove_all_button, self.remove_all_tooltip)
+        self.subscribe_all_button = ttk.Button(self.bulk_frame, style="Accent.TButton", command=self.subscribe_all)
+        HoverTooltip(self.subscribe_all_button, lambda: "Subscribe to every added mod with the Steam app you're signed "
+                                                         "in to. Steam downloads them.")
+        self.download_all_button = ttk.Button(self.bulk_frame, command=self.download_all)
+        HoverTooltip(self.download_all_button, lambda: "Download a copy of every added mod with SteamCMD into RimWorld's "
+                                                        "Mods folder, without subscribing.")
+        self.bulk_buttons = (self.stop_button, self.remove_all_button, self.subscribe_all_button, self.download_all_button)
+        self.bulk_shown: tuple = ()
 
         # The rows scroll inside a panel; the buttons stay put above and below.
         panel = ttk.Frame(body, style="Panel.TFrame", padding=1)
-        panel.grid(row=2, column=0, sticky="nsew", pady=(12, 0))
+        panel.grid(row=3, column=0, sticky="nsew", pady=(10, 0))
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(0, weight=1)
-        self.canvas = tk.Canvas(panel, bg=Rim.PANEL, highlightthickness=0, bd=0, width=660)
+        self.canvas = tk.Canvas(panel, bg=Rim.PANEL, highlightthickness=0, bd=0, width=700)
         self.canvas.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(panel, orient="vertical", command=self.canvas.yview)
         scroll.grid(row=0, column=1, sticky="ns")
@@ -258,23 +293,21 @@ class PackUpdateDialog(tk.Toplevel):
         self.list_frame.bind("<Configure>", lambda _event: self.fit_list())
         self.canvas.bind("<Configure>", self.canvas_resized)
         for widget in (self.canvas, self.list_frame):
-            widget.bind("<MouseWheel>", self.wheel)
-            widget.bind("<Button-4>", lambda _event: self.canvas.yview_scroll(-3, "units"))
-            widget.bind("<Button-5>", lambda _event: self.canvas.yview_scroll(3, "units"))
-        self.list_frame.columnconfigure(1, weight=1)
+            self.bind_wheel(widget)
+        self.list_frame.columnconfigure(0, weight=1)
         self.build_rows()
 
-        self.note = ttk.Label(body, style="Muted.TLabel", wraplength=660, justify="left")
-        self.note.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        self.note = ttk.Label(body, style="Muted.TLabel", wraplength=700, justify="left")
+        self.note.grid(row=4, column=0, sticky="ew", pady=(12, 0))
         footer = ttk.Frame(body)
-        footer.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        footer.grid(row=5, column=0, sticky="ew", pady=(12, 0))
         self.auto_check = ttk.Checkbutton(footer, text="Check for updates when the launcher opens",
                                           variable=app.check_pack_on_launch, command=app.save_configured_paths)
         if not heading:  # A homebrew change made in Settings isn't an update check.
             self.auto_check.pack(side="left")
         self.apply_button = ttk.Button(footer, text="Apply update", style="Accent.TButton", command=self.apply_update)
         self.apply_button.pack(side="right")
-        HoverTooltip(self.apply_button, lambda: "Switch your mod lists to the new Progression. Added mods you haven't "
+        HoverTooltip(self.apply_button, lambda: "Switch your mod lists to the new pack. Added mods you haven't "
                                                 "got yet wait under Missing Mods; removed mods stop loading unless you pinned them.")
         self.later_button = ttk.Button(footer, text="Not now", command=self.close)
         self.later_button.pack(side="right", padx=(0, 8))
@@ -284,42 +317,74 @@ class PackUpdateDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_header()
         self.update_idletasks()
-        height = min(self.list_frame.winfo_reqheight() + 2, 420)
-        self.canvas.configure(height=max(150, height))
+        self.canvas.configure(height=max(180, min(self.list_frame.winfo_reqheight() + 2, 560)))
         self.update_idletasks()
+        self.place_window()
+        self.focus_set()
+
+    def place_window(self) -> None:
+        """Centre over the launcher, at the size you last gave this window."""
+        size = str(load_settings().get("review_window_size") or "")
         try:
-            x = app.winfo_rootx() + max(0, (app.winfo_width() - self.winfo_reqwidth()) // 2)
-            y = app.winfo_rooty() + max(0, (app.winfo_height() - self.winfo_reqheight()) // 3)
-            self.geometry(f"+{x}+{y}")
+            width, height = (int(part) for part in size.split("x"))
+        except ValueError:
+            width, height = self.winfo_reqwidth(), self.winfo_reqheight()
+        else:
+            width, height = max(600, width), max(380, height)
+        try:
+            width = min(width, self.winfo_screenwidth() - 40)
+            height = min(height, self.winfo_screenheight() - 80)
+            x = self.app.winfo_rootx() + max(0, (self.app.winfo_width() - width) // 2)
+            y = self.app.winfo_rooty() + max(0, (self.app.winfo_height() - height) // 3)
+            self.geometry(f"{width}x{height}+{x}+{y}" if size else f"+{x}+{y}")
         except tk.TclError:
             pass
-        self.focus_set()
+
+    def remember_size(self) -> None:
+        try:
+            size = f"{self.winfo_width()}x{self.winfo_height()}"
+            if self.winfo_width() <= 1:
+                return
+            settings = load_settings()
+            if settings.get("review_window_size") != size:
+                settings["review_window_size"] = size
+                save_settings(settings)
+        except (tk.TclError, OSError):
+            pass
+
+    def bind_wheel(self, widget) -> None:
+        widget.bind("<MouseWheel>", self.wheel, add="+")
+        widget.bind("<Button-4>", lambda _event: self.canvas.yview_scroll(-3, "units"), add="+")
+        widget.bind("<Button-5>", lambda _event: self.canvas.yview_scroll(3, "units"), add="+")
 
     # --- rows ---------------------------------------------------------------------
     def classify(self, row: PackUpdateRow) -> None:
         """Work out what a row can do. Mods with nothing to do start ticked off."""
+        row.subscribed = self.app.is_steam_subscribed(row.item_id)
         if row.kind == "added":
-            if row.item_id in self.installed or self.app.is_steam_subscribed(row.item_id):
+            if row.item_id in self.installed or row.subscribed:
                 row.state, row.message = "none", "Already installed"
         else:
             if not self.app.removal_folders(row.item_id):
                 row.state, row.message = "none", "Not installed · nothing to remove"
 
     def build_rows(self) -> None:
-        """Rows grouped by what caused them: Progression, then each homebrew pack. With only Progression
-        changes the list looks as it always did."""
+        """Rows grouped by what caused them: Progression, then each homebrew pack. A pack title only shows
+        when more than one pack changed; the window heading names a single one. Mods with nothing to do
+        fold into one line at the bottom of their part of the list."""
         self.building = True
         self.wrap_timer = None
         self.row_wrap_width = None
         frame = self.list_frame
         line = 0
-        sections = [source for source in self.groups if any(row.source == source for row in self.rows)]
-        grouped = sections != ["progression"]
-        for source in sections:
+        sources = [source for source in self.groups if any(row.source == source for row in self.rows)]
+        grouped = len(sources) > 1
+        for source in sources:
+            group = None
             if grouped:
                 group = ttk.Label(frame, text=self.groups[source], style="RowGroup.TLabel")
-                group.grid(row=line, column=0, columnspan=3, sticky="w", padx=14, pady=(16 if line else 12, 0))
-                group.bind("<MouseWheel>", self.wheel, add="+")
+                group.grid(row=line, column=0, sticky="w", padx=14, pady=(16 if line else 12, 0))
+                self.bind_wheel(group)
                 line += 1
             labels = (("removed", "REMOVED FROM PROGRESSION"), ("added", "ADDED TO PROGRESSION")) if source == "progression" \
                 else (("removed", "LEAVING YOUR LIST"), ("added", "JOINING YOUR LIST"))
@@ -328,21 +393,60 @@ class PackUpdateDialog(tk.Toplevel):
                 if not rows:
                     continue
                 head = ttk.Label(frame, text=f"{label} · {len(rows)}", style="RowHead.TLabel")
-                head.grid(row=line, column=0, columnspan=3, sticky="w", padx=14, pady=(12 if line else 10, 4))
-                line += 1
-                rows.sort(key=lambda row: row.state == "none")
-                shown, hidden = rows[:self.MAX_ROWS], rows[self.MAX_ROWS:]
-                line = self.build_row_widgets(frame, shown, line)
-                if hidden:
-                    more = ttk.Label(frame, style="RowNote.TLabel")
-                    more.grid(row=line, column=1, columnspan=2, sticky="w", pady=(4, 8))
-                    more.bind("<MouseWheel>", self.wheel, add="+")
-                    self.hidden_labels.append((more, hidden))
-                    line += 1
+                head.grid(row=line, column=0, sticky="w", padx=14, pady=(12 if line else 10, 4))
+                self.bind_wheel(head)
+                section_frame = tk.Frame(frame, bg=Rim.PANEL)
+                section_frame.grid(row=line + 1, column=0, sticky="ew")
+                section_frame.columnconfigure(1, weight=1)
+                self.bind_wheel(section_frame)
+                line += 2
+                todo = sorted((row for row in rows if row.state != "none"), key=lambda row: row.name.lower())
+                idle = sorted((row for row in rows if row.state == "none"), key=lambda row: row.name.lower())
+                section = {"source": source, "kind": kind, "group": group, "head": head, "frame": section_frame,
+                           "rows": todo, "idle": idle, "toggle": None, "idle_frame": None, "open": False}
+                self.build_row_widgets(section_frame, todo, 0)
+                if idle:
+                    toggle = ttk.Label(section_frame, style="RowNote.TLabel", cursor="hand2")
+                    toggle.grid(row=len(todo), column=0, columnspan=3, sticky="w", padx=(14, 0), pady=(4, 8))
+                    toggle.bind("<Button-1>", lambda _event, s=section: self.toggle_idle(s))
+                    toggle.bind("<Enter>", lambda _event, t=toggle: t.configure(foreground=Rim.CYAN))
+                    toggle.bind("<Leave>", lambda _event, t=toggle: t.configure(foreground=Rim.MUTED))
+                    self.bind_wheel(toggle)
+                    section["toggle"] = toggle
+                self.sections.append(section)
+                self.draw_toggle(section)
         if not self.rows:
             ttk.Label(frame, text="Nothing changed.", style="RowNote.TLabel").grid(row=0, column=0, padx=14, pady=14)
         self.building = False
         self.schedule_wrap_rows()
+
+    def draw_toggle(self, section: dict) -> None:
+        toggle = section["toggle"]
+        if toggle is None:
+            return
+        count = len(section["idle"])
+        what = "already installed" if section["kind"] == "added" else "not installed · nothing to remove"
+        toggle.configure(text=f"{count:,} {what}  {'▾' if section['open'] else '▸'}")
+
+    def toggle_idle(self, section: dict, show: bool | None = None) -> None:
+        """Show or hide the mods with nothing to do. Their rows are only built the first time they show."""
+        show = not section["open"] if show is None else show
+        if show == section["open"]:
+            return
+        section["open"] = show
+        if section["idle_frame"] is None:
+            idle_frame = tk.Frame(section["frame"], bg=Rim.PANEL)
+            idle_frame.columnconfigure(1, weight=1)
+            self.bind_wheel(idle_frame)
+            section["idle_frame"] = idle_frame
+            self.build_row_widgets(idle_frame, section["idle"], 0)
+            self.schedule_wrap_rows()
+        if show:
+            section["idle_frame"].grid(row=len(section["rows"]) + 1, column=0, columnspan=3, sticky="ew")
+        else:
+            section["idle_frame"].grid_remove()
+        self.draw_toggle(section)
+        self.apply_search()
 
     def build_row_widgets(self, frame, rows: list[PackUpdateRow], line: int) -> int:
         for row in rows:
@@ -350,25 +454,53 @@ class PackUpdateDialog(tk.Toplevel):
             icon.grid(row=line, column=0, sticky="n", padx=(14, 8), pady=(7, 0))
             text = tk.Frame(frame, bg=Rim.PANEL)
             text.grid(row=line, column=1, sticky="ew", pady=5)
-            name = ttk.Label(text, text=row.name, style="Row.TLabel")
+            name = ttk.Label(text, text=row.name, style="Row.TLabel", cursor="hand2")
             name.pack(anchor="w")
+            name.bind("<Button-1>", lambda _event, r=row: self.show_mod(r))
+            name.bind("<Enter>", lambda _event, n=name: n.configure(foreground=Rim.CYAN))
+            name.bind("<Leave>", lambda _event, n=name: n.configure(foreground=Rim.TEXT))
+            HoverTooltip(name, lambda r=row: "Show it in the launcher's mod lists." if self.shows_in_lists(r)
+                         else "Open its Workshop page.")
             note = ttk.Label(text, style="RowNote.TLabel")
             note.pack(anchor="w")
             actions = tk.Frame(frame, bg=Rim.PANEL)
             actions.grid(row=line, column=2, sticky="e", padx=(8, 14))
-            row.widgets = {"icon": icon, "note": note, "actions": actions, "name": name}
+            row.widgets = {"icon": icon, "text": text, "note": note, "actions": actions, "name": name}
             for widget in (icon, text, name, note, actions):
-                widget.bind("<MouseWheel>", self.wheel, add="+")
+                self.bind_wheel(widget)
             self.draw_row(row)
             line += 1
         return line
 
+    def shows_in_lists(self, row: PackUpdateRow) -> bool:
+        result = self.app.current_result
+        return result is not None and (row.item_id in result.installed_ids or row.item_id in result.required)
+
+    def show_mod(self, row: PackUpdateRow) -> None:
+        """Clicking a name selects the mod in the launcher, or opens its Workshop page if the lists don't have it."""
+        if self.shows_in_lists(row):
+            try:
+                self.app.jump_to_mod(row.item_id, row.name)
+                self.app.lift()
+                self.lift()
+            except tk.TclError:
+                pass
+        elif row.item_id.isdigit():
+            webbrowser.open(WORKSHOP_URL.format(id=row.item_id))
+            self.app.progress(f"Opened Workshop: {row.name} ({row.item_id}).")
+
     def row_note(self, row: PackUpdateRow) -> str:
-        parts = [row.item.collection] if row.item.collection else []
-        if row.kind == "removed" and row.item_id in self.pinned and row.state == "todo":
-            parts.append("Pinned to always include, so it keeps loading after the update")
+        """What you need to know about this mod now. The pack it came from is already in the heading."""
+        parts = [row.item.collection] if row.item.collection and row.source == "progression" else []
         if row.message:
             parts.append(row.message)
+        elif row.state in ("todo", "failed"):
+            if row.kind == "removed":
+                parts.append("Subscribed on Steam" if row.subscribed else "Local copy")
+                if row.item_id in self.pinned:
+                    parts.append("Pinned · keeps loading" if self.applied else "Pinned · keeps loading after the update")
+            else:
+                parts.append("Not installed")
         return " · ".join(parts)
 
     def draw_row(self, row: PackUpdateRow) -> None:
@@ -389,10 +521,14 @@ class PackUpdateDialog(tk.Toplevel):
                 local.pack(side="left", padx=(6, 0))
                 HoverTooltip(local, lambda: "Download a copy with SteamCMD into RimWorld's Mods folder, without subscribing.")
             else:
-                subscribed = self.app.is_steam_subscribed(row.item_id)
+                disable = ttk.Button(actions, text="Disable", style="Row.TButton", command=lambda r=row: self.disable(r))
+                disable.pack(side="left")
+                HoverTooltip(disable, lambda: "Keep its files but stop it loading: it moves to Inactive Mods "
+                                              "(and is unpinned if you pinned it). Ctrl+Z in the launcher undoes it.")
+                subscribed = row.subscribed
                 label = "Unsubscribe and Delete" if subscribed else "Delete"
                 remove = ttk.Button(actions, text=label, style="Row.TButton", command=lambda r=row: self.start(r, "remove"))
-                remove.pack(side="left")
+                remove.pack(side="left", padx=(6, 0))
                 HoverTooltip(remove, lambda: "Unsubscribe on Steam and delete its files from this PC." if subscribed
                              else "Delete its files from this PC.")
         row.widgets["note"].configure(text=self.row_note(row),
@@ -447,26 +583,77 @@ class PackUpdateDialog(tk.Toplevel):
     def fit_list(self) -> None:
         self.canvas.configure(scrollregion=(0, 0, self.list_frame.winfo_reqwidth(), self.list_frame.winfo_reqheight()))
 
-    # --- header, footer -----------------------------------------------------------
+    # --- search -------------------------------------------------------------------
+    def search_changed(self) -> None:
+        text = self.search.get().strip()
+        if text:
+            self.search_hint.place_forget()
+        else:
+            self.search_hint.place(in_=self.search_entry, x=8, rely=0.5, anchor="w")
+        self.apply_search()
+        self.canvas.yview_moveto(0)
+
+    def apply_search(self) -> None:
+        """Hide rows whose name doesn't match, and any part of the list left empty."""
+        text = self.search.get().strip().lower()
+        matches = lambda row: not text or text in row.name.lower() or text == row.item_id
+        for section in self.sections:
+            visible = 0
+            for row in section["rows"] + section["idle"]:
+                if not row.widgets:
+                    continue
+                show = matches(row)
+                for key in ("icon", "text", "actions"):
+                    widget = row.widgets[key]
+                    if show and not widget.winfo_manager():
+                        widget.grid()
+                    elif not show and widget.winfo_manager():
+                        widget.grid_remove()
+            visible = sum(1 for row in section["rows"] + section["idle"] if matches(row))
+            for widget in (section["head"], section["frame"]):
+                if visible and not widget.winfo_manager():
+                    widget.grid()
+                elif not visible and widget.winfo_manager():
+                    widget.grid_remove()
+        for group in {id(s["group"]): s["group"] for s in self.sections if s["group"] is not None}.values():
+            shown = any(s["head"].winfo_manager() for s in self.sections if s["group"] is group)
+            if shown and not group.winfo_manager():
+                group.grid()
+            elif not shown and group.winfo_manager():
+                group.grid_remove()
+
+    # --- header, bulk buttons, footer ---------------------------------------------
     def actionable(self, row: PackUpdateRow) -> bool:
-        """Rows that Apply all changes would act on. A removed mod you pinned is kept."""
+        """Rows that a bulk button would act on. A removed mod you pinned is kept."""
         if row.state not in ("todo", "failed"):
             return False
         return row.kind == "added" or row.item_id not in self.pinned
 
-    def apply_all_tooltip(self) -> str:
-        added = sum(1 for row in self.rows if row.kind == "added" and self.actionable(row))
-        removed = sum(1 for row in self.rows if row.kind == "removed" and self.actionable(row))
+    def bulk_rows(self, kind: str) -> list[PackUpdateRow]:
+        return [row for row in self.rows if row.kind == kind and self.actionable(row)]
+
+    def remove_all_tooltip(self) -> str:
+        rows = self.bulk_rows("removed")
+        subscribed = sum(1 for row in rows if row.subscribed)
         steps = []
-        if added:
-            steps.append(f"subscribe to {added} added mod{'s' if added != 1 else ''}")
-        if removed:
-            steps.append(f"unsubscribe from and delete {removed} removed mod{'s' if removed != 1 else ''}")
-        lead = (" and ".join(steps).capitalize() + ", then apply" if steps else "Apply") + " the update."
-        return lead + " Pinned mods are kept."
+        if subscribed:
+            steps.append(f"Unsubscribe from {subscribed} mod{'s' if subscribed != 1 else ''} on Steam and delete {'their' if subscribed != 1 else 'its'} files")
+        if len(rows) - subscribed:
+            local = len(rows) - subscribed
+            steps.append(f"delete {local} local cop{'ies' if local != 1 else 'y'}")
+        lead = " and ".join(steps) + "." if steps else "Nothing to remove."
+        return lead[0].upper() + lead[1:] + " Mods you pinned are kept."
 
     def working(self) -> bool:
         return any(row.state == "working" for row in self.rows)
+
+    def single_pack_name(self) -> str:
+        sources = {row.source for row in self.rows}
+        if len(sources) == 1:
+            source = next(iter(sources))
+            if source != "progression":
+                return self.pack_names.get(source, "")
+        return ""
 
     def refresh_header(self) -> None:
         added = sum(1 for row in self.rows if row.kind == "added")
@@ -477,69 +664,164 @@ class PackUpdateDialog(tk.Toplevel):
         elif self.applied:
             self.heading.configure(text="Progression is up to date")
         elif homebrew and all(row.source != "progression" for row in self.rows):
-            self.heading.configure(text="Your homebrew packs changed on Steam")
+            name = self.single_pack_name()
+            self.heading.configure(text=f"{name} changed on Steam" if name else "Your homebrew packs changed on Steam")
         elif homebrew:
             self.heading.configure(text="Progression and your homebrew packs changed on Steam")
         else:
             self.heading.configure(text="Progression has changed on Steam")
-        for label, hidden in self.hidden_labels:
-            done = sum(1 for row in hidden if row.state == "done")
-            text = f"…and {len(hidden):,} more. Apply all changes includes them."
+        if self.working():
+            finished = sum(1 for row in self.run_rows if row.state != "working")
+            actions = {row.action for row in self.run_rows}
+            verb = self.ACTION_VERBS.get(next(iter(actions)), "Working") if len(actions) == 1 else "Working"
+            self.summary.configure(text=f"{verb}… {finished:,} of {len(self.run_rows):,} done")
+            if not self.progress_bar.winfo_manager():
+                self.progress_bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        else:
+            self.run_rows = []
+            parts = [f"{count:,} mod{'s' if count != 1 else ''} {what}" for count, what in ((removed, "removed"), (added, "added")) if count]
+            done = sum(1 for row in self.rows if row.state == "done")
             if done:
-                text += f" {done:,} done."
-            label.configure(text=text)
-        parts = [f"{removed} mod{'s' if removed != 1 else ''} removed", f"{added} mod{'s' if added != 1 else ''} added"]
-        done = sum(1 for row in self.rows if row.state == "done")
-        busy = sum(1 for row in self.rows if row.state == "working")
-        if busy:
-            parts.append(f"working on {busy}")
-        elif done:
-            parts.append(f"{done} done")
-        self.summary.configure(text=" · ".join(parts))
-        pending = any(self.actionable(row) for row in self.rows)
-        self.apply_all_button.configure(state="normal" if (pending or not self.applied) and not self.auto_apply else "disabled")
+                parts.append(f"{done:,} done")
+            self.summary.configure(text=" · ".join(parts) or "Nothing changed")
+            if self.progress_bar.winfo_manager():
+                self.progress_bar.grid_remove()
+        self.draw_progress()
+        self.update_bulk_buttons()
         if self.applied:
-            self.apply_all_button.configure(text="Do all changes")
-            self.note.configure(text=("Your mod lists already include this change." if self.custom_heading else
-                                      "Your mod lists now follow the new Progression.") +
-                                " You can still get added mods or remove removed ones here; the lists update as each one finishes.")
+            self.note.configure(text="Your mod lists already include this change. Anything you do here updates them as it finishes.")
             self.apply_button.configure(text="Done", command=self.close)
             self.later_button.pack_forget()
         else:
-            self.note.configure(text="Nothing in your mod lists changes until you apply the update, so a save in progress "
-                                     "keeps its load order. Mods you get here wait as inactive mods until then."
-                                     + (" Apply update applies every section." if homebrew else ""))
+            self.note.configure(text="Nothing in your mod lists changes until you click Apply update, so a save in progress "
+                                     "keeps its load order. Mods you get here wait as inactive until then.")
+
+    def draw_progress(self) -> None:
+        bar = self.progress_bar
+        bar.delete("all")
+        width = bar.winfo_width()
+        if width <= 1 or not self.run_rows:
+            return
+        finished = sum(1 for row in self.run_rows if row.state != "working")
+        bar.create_rectangle(0, 0, width, 4, fill=Rim.PANEL, width=0)
+        bar.create_rectangle(0, 0, max(4, int(width * finished / len(self.run_rows))), 4, fill=Rim.CYAN, width=0)
+
+    def update_bulk_buttons(self) -> None:
+        removable = self.bulk_rows("removed")
+        addable = self.bulk_rows("added")
+        if removable:
+            what = "Unsubscribe and Delete removed" if any(row.subscribed for row in removable) else "Delete removed"
+            self.remove_all_button.configure(text=f"{what} ({len(removable):,})")
+        if addable:
+            self.subscribe_all_button.configure(text=f"Subscribe to added ({len(addable):,})")
+            self.download_all_button.configure(text=f"Download added locally ({len(addable):,})")
+        shown = tuple(button for button, visible in ((self.stop_button, not self.jobs.empty()),
+                                                     (self.remove_all_button, bool(removable)),
+                                                     (self.subscribe_all_button, bool(addable)),
+                                                     (self.download_all_button, bool(addable))) if visible)
+        if shown != self.bulk_shown:
+            self.bulk_shown = shown
+            for button in self.bulk_buttons:
+                button.pack_forget()
+            for button in shown:
+                button.pack(side="left", padx=(8, 0))
 
     # --- jobs ---------------------------------------------------------------------
     def start(self, row: PackUpdateRow, action: str) -> None:
         if row.state == "working":
             return
-        row.state, row.message, row.action = "working", {"subscribe": "Subscribing on Steam…",
-                                                           "download": "Downloading with SteamCMD…",
-                                                           "remove": "Removing…"}[action], action
+        if not self.working():
+            self.run_rows = []
+        self.run_rows.append(row)
+        row.state, row.message, row.action = "working", {"subscribe": "Waiting to subscribe…",
+                                                           "download": "Waiting to download…",
+                                                           "remove": "Waiting to remove…"}[action], action
         self.draw_row(row)
-        self.refresh_header()
         self.spin()
         self.jobs.put((action, row))
+        self.refresh_header()
         if not self.queue_running:
             self.queue_running = True
             self.app.run_worker(self.run_jobs)
 
-    def apply_all(self) -> None:
-        rows = [row for row in self.rows if self.actionable(row)]
-        removals = sum(1 for row in rows if row.kind == "removed")
-        if removals >= self.CONFIRM_REMOVALS and not messagebox.askyesno(
-                "Remove mods", f"This unsubscribes from and deletes {removals} mods on this PC. Continue?", parent=self):
-            return
-        if not self.applied:
-            self.auto_apply = True
+    def start_all(self, rows: list[PackUpdateRow], action: str) -> None:
         for row in rows:
-            self.start(row, "subscribe" if row.kind == "added" else "remove")
+            self.start(row, action)
+        self.refresh_header()
+
+    def remove_all(self) -> None:
+        rows = self.bulk_rows("removed")
+        if not rows:
+            return
+        if self.app.confirm_removal.get():
+            subscribed = sum(1 for row in rows if row.subscribed)
+            title = "Unsubscribe and Delete" if subscribed else "Delete"
+            listed = "\n".join(f"• {row.name}" for row in rows[:8]) + (f"\n…and {len(rows) - 8:,} more" if len(rows) > 8 else "")
+            what = (f"unsubscribe from {subscribed:,} on Steam and delete their files from this PC" if subscribed
+                    else "delete their files from this PC")
+            message = f"{title} {len(rows):,} mod{'s' if len(rows) != 1 else ''}? This will {what}.\n\n{listed}"
+            if not self.app.ask_removal(title, message, parent=self):
+                return
+        self.start_all(rows, "remove")
+
+    def subscribe_all(self) -> None:
+        self.start_all(self.bulk_rows("added"), "subscribe")
+
+    def download_all(self) -> None:
+        self.start_all(self.bulk_rows("added"), "download")
+
+    def stop(self) -> None:
+        """Cancel the queued mods that haven't started. The batch already running finishes."""
+        stopped = []
+        while True:
+            try:
+                _action, row = self.jobs.get_nowait()
+            except queue.Empty:
+                break
+            stopped.append(row)
+        for row in stopped:
+            row.state, row.message, row.action = "todo", "Stopped before it started", ""
+            if row in self.run_rows:
+                self.run_rows.remove(row)
+            self.draw_row(row)
+        if stopped:
+            self.app.progress(f"Stopped {len(stopped):,} queued mod change{'s' if len(stopped) != 1 else ''} in the update review.")
         self.refresh_header()
         self.check_finished()
 
+    def disable(self, row: PackUpdateRow) -> None:
+        """Keep the files, stop the mod loading: a soft move to Inactive, which also clears a pin."""
+        if row.state == "working":
+            return
+        if not self.app.change_mod_overrides({row.item_id}, "inactive", "Disable (update review)", allow_busy=True):
+            return
+        self.pinned.discard(row.item_id)
+        row.state, row.message, row.done_action = "done", "Kept · inactive", "disable"
+        self.draw_row(row)
+        self.refresh_header()
+
+    def mark_started(self, rows: list[PackUpdateRow], action: str) -> None:
+        """From the worker: the queued rows it picked up now say what they're doing."""
+        text = {"subscribe": "Subscribing on Steam…", "download": "Downloading with SteamCMD…", "remove": "Removing…"}[action]
+
+        def apply() -> None:
+            for row in rows:
+                if row.state == "working" and row.message.startswith("Waiting to"):
+                    row.message = text
+                    try:
+                        if self.winfo_exists():
+                            self.draw_row(row)
+                    except tk.TclError:
+                        return
+            try:
+                if self.winfo_exists():
+                    self.refresh_header()
+            except tk.TclError:
+                pass
+        self.later(apply)
+
     def run_jobs(self) -> None:
-        """Worker thread: run queued jobs in order. Neighbouring Steam jobs share one Steam request."""
+        """Worker thread: run queued jobs in order. Neighbouring Steam jobs share one Steam request, up to BATCH."""
         try:
             while True:
                 try:
@@ -548,7 +830,7 @@ class PackUpdateDialog(tk.Toplevel):
                     return
                 batch = [row]
                 if action in ("subscribe", "remove"):
-                    while True:
+                    while len(batch) < self.BATCH:
                         try:
                             next_action, next_row = self.jobs.get_nowait()
                         except queue.Empty:
@@ -556,8 +838,17 @@ class PackUpdateDialog(tk.Toplevel):
                         if next_action == action:
                             batch.append(next_row)
                         else:
-                            self.jobs.put((next_action, next_row))
+                            # Put it back at the front: the queue has no front, so requeue everything after it.
+                            rest = [(next_action, next_row)]
+                            while True:
+                                try:
+                                    rest.append(self.jobs.get_nowait())
+                                except queue.Empty:
+                                    break
+                            for job in rest:
+                                self.jobs.put(job)
                             break
+                self.mark_started(batch, action)
                 try:
                     if action == "subscribe":
                         self.job_subscribe(batch)
@@ -584,7 +875,7 @@ class PackUpdateDialog(tk.Toplevel):
         for row in rows:
             entry = results.get(row.item_id, {})
             if entry.get("result") == STEAM_RESULT_OK:
-                self.app.progress(f"Subscribed to {row.name} ({row.item_id}) on Steam from the Progression update.")
+                self.app.progress(f"Subscribed to {row.name} ({row.item_id}) on Steam from the pack update review.")
                 self.later(lambda r=row: self.wait_for_steam(r, time.monotonic()))
             else:
                 self.finish(row, "failed", "Steam couldn't subscribe: " + (entry.get("error") or f"Steam result {entry.get('result', 0)}"))
@@ -648,7 +939,7 @@ class PackUpdateDialog(tk.Toplevel):
             raise RuntimeError("Your mod lists haven't loaded yet. Try again in a moment.")
         run_steamcmd_downloads(result, self.app.progress, targets=[row.item_id])
         if read_package_id(Path(self.app.local_mods_path.get()) / row.item_id):
-            self.app.progress(f"Downloaded {row.name} ({row.item_id}) to the local Mods folder from the Progression update.")
+            self.app.progress(f"Downloaded {row.name} ({row.item_id}) to the local Mods folder from the pack update review.")
             self.finish(row, "done", "Downloaded to your Mods folder", action="download")
         else:
             self.finish(row, "failed", "SteamCMD finished but the mod isn't loadable. Show activity has the details.")
@@ -665,6 +956,8 @@ class PackUpdateDialog(tk.Toplevel):
             row.state, row.message = state, message
             if action:
                 row.done_action = action
+            if state == "failed":
+                row.subscribed = self.app.is_steam_subscribed(row.item_id)
             try:
                 if self.winfo_exists():
                     self.draw_row(row)
@@ -694,14 +987,11 @@ class PackUpdateDialog(tk.Toplevel):
         self.spin_after = self.after(self.SPIN_MS, step)
 
     def check_finished(self) -> None:
-        """Once nothing is running: refresh the lists, and finish Apply all changes."""
+        """Once nothing is running, refresh the lists so they show what changed."""
         if self.working():
             return
-        if any(row.done_action for row in self.rows) and not self.auto_apply:
+        if any(row.done_action in ("subscribe", "download", "remove") for row in self.rows):
             self.app.refresh_mod_lists()
-        if self.auto_apply:
-            self.auto_apply = False
-            self.apply_update(close=False)
 
     # --- apply / close ------------------------------------------------------------
     def apply_update(self, close: bool = True) -> None:
@@ -715,8 +1005,9 @@ class PackUpdateDialog(tk.Toplevel):
     def close(self) -> None:
         if self.working():
             # Downloads carry on; the lists update when they arrive.
-            self.app.progress("The Progression update window closed while mods were still downloading. "
-                              "They keep going, and the lists update when they arrive.")
+            self.app.progress("The update review closed while mods were still being worked on. "
+                              "They keep going, and the lists update when they finish.")
+        self.remember_size()
         try:
             self.destroy()
         except tk.TclError:
@@ -725,7 +1016,8 @@ class PackUpdateDialog(tk.Toplevel):
 
 # Imported last: these modules import this one too.
 from .models import WorkshopItem
-from .mod_state import load_always_enabled_ids
+from .homebrew import load_homebrew_packs
+from .mod_state import load_always_enabled_ids, load_settings, save_settings
 from .scanning import read_package_id
 from .steam_ugc import (
     STEAM_REMOVAL_WAIT_SECONDS,

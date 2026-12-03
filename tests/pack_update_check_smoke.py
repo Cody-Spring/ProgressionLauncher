@@ -91,7 +91,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert delta.state == 'todo'
         assert {w.cget('text') for w in delta.widgets['actions'].winfo_children()} == {'Subscribe', 'Download to Local'}
         assert dialog.auto_check.cget('variable') == str(ui.check_pack_on_launch), 'The auto-check setting is in the review'
-        assert {'Apply all changes', 'Apply update', 'Not now'} <= {b.cget('text') for b in (dialog.apply_all_button, dialog.apply_button, dialog.later_button)}
+        assert not hasattr(dialog, 'apply_all_button'), 'Do all changes is gone'
+        assert [b.cget('text') for b in dialog.bulk_shown] == ['Subscribe to added (1)', 'Download added locally (1)'], \
+            'Only the bulk buttons with work show: nothing installed to remove'
+        assert {'Apply update', 'Not now'} == {dialog.apply_button.cget('text'), dialog.later_button.cget('text')}
+        assert not dialog.search_entry.winfo_manager(), 'Short lists have no search box'
+        assert rows['2'].widgets == {} and dialog.sections[0]['toggle'].cget('text').startswith('1 not installed'), \
+            'Mods with nothing to do fold into one line'
+        dialog.toggle_idle(dialog.sections[0])
+        assert rows['2'].widgets and rows['2'].widgets['text'].winfo_manager(), 'Clicking the line shows them'
 
         # Not now keeps the found state and the old pack.
         dialog_button(dialog, 'Not now').invoke()
@@ -150,8 +158,11 @@ with tempfile.TemporaryDirectory() as temp:
         dialog = ui.pack_changes_dialog
         bravo = next(row for row in dialog.rows if row.item_id == '2')
         assert bravo.state == 'todo'
-        assert [w.cget('text') for w in bravo.widgets['actions'].winfo_children()] == ['Unsubscribe and Delete']
-        assert 'subscribe to 1 added mod and unsubscribe from and delete 1 removed mod' in dialog.apply_all_tooltip().lower()
+        assert [w.cget('text') for w in bravo.widgets['actions'].winfo_children()] == ['Disable', 'Unsubscribe and Delete']
+        assert 'Subscribed on Steam' in dialog.row_note(bravo)
+        assert [b.cget('text') for b in dialog.bulk_shown] == ['Unsubscribe and Delete removed (1)', 'Subscribe to added (1)',
+                                                                'Download added locally (1)']
+        assert 'unsubscribe from 1 mod' in dialog.remove_all_tooltip().lower()
         dialog.POLL_MS = 20
         requests.clear()
         captured = {}
@@ -166,7 +177,17 @@ with tempfile.TemporaryDirectory() as temp:
             return fake_steam(game_root, action, ids)
         with patch.object(app, 'steam_ugc_request', side_effect=steam_and_arrive), \
                 patch.object(ui, 'scan_paths_with_required', side_effect=fake_scan):
-            dialog.apply_all_button.invoke()
+            asked = []
+            with patch.object(ui, 'ask_removal', side_effect=lambda *a, **k: asked.append(a) or True):
+                dialog.remove_all_button.invoke()
+            assert len(asked) == 1 and 'Bravo' in asked[0][1], 'Bulk removal uses the launcher\'s removal prompt'
+            dialog.subscribe_all_button.invoke()
+            for _ in range(200):
+                ui.update(); ui.after(10)
+                if not dialog.working():
+                    break
+            assert not dialog.bulk_shown, 'Nothing left to do: no bulk buttons'
+            dialog.apply_update(close=False)
             for _ in range(200):
                 ui.update(); ui.after(10)
                 if not ui._busy and 'ids' in captured:
@@ -204,7 +225,13 @@ with tempfile.TemporaryDirectory() as temp:
         pinned_dialog.destroy()
         pinned_dialog = ui.show_pack_changes_dialog([], [W('Core', '9', 'India')], applied=False)
         india = pinned_dialog.rows[0]
-        assert india.state == 'todo' and not pinned_dialog.actionable(india) and 'Pinned to always include' in pinned_dialog.row_note(india)
+        assert india.state == 'todo' and not pinned_dialog.actionable(india) and 'Pinned · keeps loading' in pinned_dialog.row_note(india)
+        assert pinned_dialog.remove_all_button not in pinned_dialog.bulk_shown, 'Bulk removal skips pinned mods'
+        # Disable keeps the files, unpins it and moves it to Inactive.
+        dialog_button(pinned_dialog, 'Disable').invoke()
+        ui.update()
+        assert india.state == 'done' and india.message == 'Kept · inactive' and (workshop / '9').is_dir()
+        assert '9' not in app.load_always_enabled_ids() and '9' in app.load_list_moves()[1]
         pinned_dialog.destroy()
         app.save_always_enabled_ids(set())
 
@@ -221,9 +248,47 @@ with tempfile.TemporaryDirectory() as temp:
         info = ui.show_pack_changes_dialog([W('Core', '6', 'Foxtrot')], [], applied=True)
         ui.update()
         assert info.heading.cget('text') == 'Progression is up to date' and info.apply_button.cget('text') == 'Done'
-        assert 'now follow the new Progression' in info.note.cget('text')
+        assert 'already include this change' in info.note.cget('text')
         info.destroy()
         ui.update()
+        # A long list: search box, a Stop button that cancels queued mods, clickable names, a remembered size.
+        many = [W('Core', str(100 + n), f'Mod {n:02d}') for n in range(30)]
+        for item in many:
+            (workshop / item.item_id / 'About').mkdir(parents=True)
+            (workshop / item.item_id / 'About' / 'About.xml').write_text('<ModMetaData/>')
+        big = ui.show_pack_changes_dialog([], many, applied=True)
+        ui.update()
+        assert big.search_entry.winfo_manager(), 'Long lists get a search box'
+        assert big.remove_all_button.cget('text') == 'Unsubscribe and Delete removed (30)'
+        assert all(row.widgets for row in big.rows), 'Every row is shown, no 40-row cap'
+        big.search.set('mod 07')
+        ui.update()
+        shown = [row.item_id for row in big.rows if row.widgets['text'].winfo_manager()]
+        assert shown == ['107'], shown
+        big.search.set('')
+        ui.update()
+        held = []
+        big.app.run_worker = lambda target: held.append(target)  # Keep the jobs queued.
+        big.start_all(big.rows, 'remove')
+        assert big.stop_button in big.bulk_shown and 'Removing' in big.summary.cget('text')
+        assert big.summary.cget('text').endswith('0 of 30 done') and big.progress_bar.winfo_manager()
+        big.stop()
+        ui.update()
+        assert all(row.state == 'todo' and row.message == 'Stopped before it started' for row in big.rows)
+        assert big.stop_button not in big.bulk_shown and not big.progress_bar.winfo_manager()
+        ui.run_worker = lambda target: target()
+        with patch.object(app.webbrowser, 'open') as browser:
+            big.show_mod(big.rows[0])
+            browser.assert_called_once()
+        big.geometry('820x640'); ui.update()
+        big.close(); ui.update()
+        assert app.load_settings().get('review_window_size') == '820x640'
+        ui.save_configured_paths()
+        assert app.load_settings().get('review_window_size') == '820x640', 'Saving other settings keeps the size'
+        again = ui.show_pack_changes_dialog([], many[:1], applied=True)
+        ui.update()
+        assert (again.winfo_width(), again.winfo_height()) == (820, 640), again.geometry()
+        again.destroy()
         assert not errors, errors
         ui.destroy()
 

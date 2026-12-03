@@ -17,7 +17,7 @@ from .config import (
     WORKSHOP_REPLACEMENTS,
     WORKSHOP_URL,
 )
-from .system import CACHE_PATH, LOCAL_METADATA_CACHE_PATH
+from .system import CACHE_PATH, LOCAL_METADATA_CACHE_PATH, mod_folder_key
 
 
 def fetch_required_items(
@@ -285,7 +285,8 @@ def scan_mod_folder(root_path: Path, *, include_custom: bool = False,
             except OSError:
                 continue
     if folder_snapshot is not None:
-        folder_snapshot.update((str(root_path), child.name) for child in children)
+        root_key = mod_folder_key(root_path)
+        folder_snapshot.update((root_key, child.name) for child in children)
     for child in children:
         if child.name.startswith("."):
             continue

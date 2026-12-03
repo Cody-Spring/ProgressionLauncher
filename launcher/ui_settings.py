@@ -370,7 +370,7 @@ class SettingsMixin:
     def choose_workshop(self) -> None:
         path = filedialog.askdirectory(initialdir=self.workshop_path.get() or str(Path.home()))
         if path:
-            self.workshop_path.set(path)
+            self.workshop_path.set(str(Path(path)))
             self.save_configured_paths()
 
     def choose_mods_config(self) -> None:
@@ -385,7 +385,7 @@ class SettingsMixin:
     def choose_local_mods(self) -> None:
         path = filedialog.askdirectory(initialdir=self.local_mods_path.get() or str(Path.home()))
         if path:
-            self.local_mods_path.set(path)
+            self.local_mods_path.set(str(Path(path)))
             self.save_configured_paths()
 
     def choose_steamcmd(self) -> None:
@@ -443,6 +443,8 @@ class SettingsMixin:
                 "details_panel": self.details_panel.get(),
                 "missing_mods_action": self.missing_mods_action.get(),
                 "confirm_removal": self.confirm_removal.get(),
+                # Saved by the update review itself; kept here so other settings don't drop it.
+                "review_window_size": previous_settings.get("review_window_size", ""),
             }
             current_settings = {key: value for key, value in current_settings.items() if value != ""}
             if current_settings == previous_settings:
