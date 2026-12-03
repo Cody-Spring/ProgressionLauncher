@@ -88,7 +88,7 @@ def app_data_dir() -> Path:
     return path
 
 
-UPDATE_REPO = "Sebo2203/ProgressionLauncher"
+UPDATE_REPO = "Cody-Spring/ProgressionLauncher"
 RELEASES_URL = f"https://github.com/{UPDATE_REPO}/releases"
 UPDATE_API_URL = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
 MAX_LAUNCHER_UPDATE_BYTES = 150 * 1024 * 1024

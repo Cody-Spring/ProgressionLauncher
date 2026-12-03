@@ -43,13 +43,18 @@ def launcher_version_key(version: str) -> tuple[tuple[int, ...], bool]:
 
 def select_update(releases, current_version: str, system: str, machine: str) -> LauncherUpdate | None:
     machine = machine.lower()
+    # Asset names to look for, by tag suffix: "" is a regular release (vX.Y.Z), the others are test
+    # pre-releases (vX.Y.Z-macos-test). "{}" is the version.
     if system == "win32" and machine in {"amd64", "x86_64"}:
         # From v0.5.1 the Windows build is plain ProgressionLauncher.exe; older releases carry the version.
-        suffix, asset_pattern = "", ("ProgressionLauncher.exe", "ProgressionLauncher-v{}.exe")
+        channels = {"": ("ProgressionLauncher.exe", "ProgressionLauncher-v{}.exe")}
     elif system == "darwin" and machine in {"arm64", "x86_64"}:
-        suffix, asset_pattern = "-macos-test", "ProgressionLauncher-macOS-v{}-" + machine + "-test.zip"
+        # The Mac zip sits on the regular release beside the Windows exe. Before v1.0.4 Mac builds
+        # had their own pre-release, still read so either works.
+        mac_zip = "ProgressionLauncher-macOS-v{}-" + machine
+        channels = {"": (mac_zip + ".zip", mac_zip + "-test.zip"), "-macos-test": (mac_zip + "-test.zip",)}
     elif system == "linux" and machine in {"amd64", "x86_64"}:
-        suffix, asset_pattern = "-linux-test", "ProgressionLauncher-Linux-v{}-x86_64-test.tar.gz"
+        channels = {"-linux-test": ("ProgressionLauncher-Linux-v{}-x86_64-test.tar.gz",)}
     else:
         return None
 
@@ -57,16 +62,18 @@ def select_update(releases, current_version: str, system: str, machine: str) -> 
     update = None
     for release in releases:
         tag = release.get("tag_name", "")
-        match = re.fullmatch(r"v(\d+\.\d+(?:\.\d+)?)" + re.escape(suffix), tag)
-        if not match or release.get("draft") or bool(release.get("prerelease")) != bool(suffix):
+        match = re.fullmatch(r"v(\d+\.\d+(?:\.\d+)?)(-macos-test|-linux-test)?", tag)
+        if not match or release.get("draft"):
+            continue
+        suffix = match[2] or ""
+        if suffix not in channels or bool(release.get("prerelease")) != bool(suffix):
             continue
         version = match[1]
         key = launcher_version_key(version)
         if key <= newest:
             continue
         assets = {asset["name"] for asset in release.get("assets", []) if asset.get("state") == "uploaded"}
-        patterns = asset_pattern if isinstance(asset_pattern, tuple) else (asset_pattern,)
-        asset = next((name for name in (pattern.format(version) for pattern in patterns) if name in assets), "")
+        asset = next((name for name in (pattern.format(version) for pattern in channels[suffix]) if name in assets), "")
         if asset:
             newest = key
             update = LauncherUpdate(version, tag, asset, asset + ".sha256" in assets)
