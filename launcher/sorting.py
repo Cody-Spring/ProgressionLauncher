@@ -28,9 +28,11 @@ def stable_topological_sort(nodes: list[str], edges: list[tuple[str, str]]) -> t
     heapq.heapify(available)
     ordered: list[str] = []
     broken_edges = 0
+    # Priority never changes. Resume here whenever another cycle blocks the heap.
+    cycle_order = (node for index, node in enumerate(nodes) if index == priority[node])
     while remaining:
         if not available:
-            chosen = min(remaining, key=priority.__getitem__)
+            chosen = next(node for node in cycle_order if node in remaining)
             broken_edges += incoming_count[chosen]
             incoming_count[chosen] = 0
         else:
@@ -81,9 +83,12 @@ def load_them_last_settings(result: ScanResult, active_package_ids, game_version
 
 def apply_load_last_order(package_ids: list[str], load_last: list[str]) -> list[str]:
     # Match the mod's remove/append operation, without activating absent mods.
+    if not load_last:
+        return package_ids.copy()
     tail = set(load_last)
+    active = set(package_ids)
     return [package for package in package_ids if package not in tail] + [
-        package for package in load_last if package in package_ids
+        package for package in load_last if package in active
     ]
 
 

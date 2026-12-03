@@ -49,7 +49,7 @@ class ModListView(tk.Frame):
         self._top = 0
         self._tags: dict[str, dict[str, str]] = {}
         self._yscrollcommand = None
-        self._redraw_pending = False
+        self._redraw_timer = None
         self._painted = {}
         self._painted_top = 0
         self._resize_items = {}
@@ -245,9 +245,15 @@ class ModListView(tk.Frame):
         return flat
 
     def _schedule_redraw(self):
-        if not self._redraw_pending:
-            self._redraw_pending = True
-            self.after_idle(self._redraw)
+        if self._redraw_timer is None:
+            self._redraw_timer = self.after_idle(self._redraw)
+
+    def destroy(self):
+        if self._redraw_timer is not None:
+            self.after_cancel(self._redraw_timer)
+            self._redraw_timer = None
+        self._hide_tooltip()
+        super().destroy()
 
     def _set_top(self, top):
         height = max(1, self.body.winfo_height())
@@ -323,7 +329,7 @@ class ModListView(tk.Frame):
                 return
 
     def _redraw(self):
-        self._redraw_pending = False
+        self._redraw_timer = None
         if not self.winfo_exists():
             return
         canvas = self.body

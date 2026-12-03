@@ -48,6 +48,9 @@ from launcher import (
 )
 from launcher.app import main
 
+if __name__ == "__main__":
+    raise SystemExit(main())
+
 _MODULES = [config, updater, system, models, steam_paths, workshop_api, homebrew, theme, mod_state, saves, scanning, steam_ugc, steam_downloads, steamcmd, mods_config, sorting, widgets, dialogs, save_dialogs, mod_list_view, ui_layout, ui_mod_lists, ui_details, ui_settings, ui_steam, ui_tasks, ui_pack_updates, ui_load_order, app]
 _MISSING = object()
 
@@ -101,6 +104,3 @@ _this = _this_module()
 if _this is not None:
     _this.__class__ = _LauncherFacade
 del _this, _module, _name, _value
-
-if __name__ == "__main__":
-    raise SystemExit(main())

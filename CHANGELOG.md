@@ -2,6 +2,7 @@
 
 ## Changes from Original
 
+- Speed up mod scans, especially for packs with long chains of DLC dependencies. Large load orders with conflicting rules sort faster, and Steam download progress updates do less disk and display work.
 - Add Export list under the lists. It saves the Active list to a file, by default in the launcher's own Mod lists folder (beside its settings), without touching ModsConfig.xml.
 - Load list from save is now Import list..., with two choices: From save (the same save picker as before) and From export file, which loads a file from Export list through the same review window, so Active Mods then match it.
 - Remove the Sort button. Save and PLAY NOW already sort the Active list.

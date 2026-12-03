@@ -96,7 +96,7 @@ def xml_text_values(parent: ET.Element | None, tag_name: str | None = None) -> l
     values: list[str] = []
     iterable = parent.iter(tag_name) if tag_name else parent.iter()
     for elem in iterable:
-        if len(list(elem)):
+        if len(elem):
             continue
         text = (elem.text or "").strip().lower()
         if text:
@@ -145,11 +145,9 @@ def read_about_details(mod_dir: Path) -> dict[str, object]:
 
 def read_mod_metadata(mod_dir: Path, item_id: str) -> ModMetadata | None:
     about_path = mod_dir / "About" / "About.xml"
-    if not about_path.exists():
-        return None
     try:
         root = ET.parse(about_path).getroot()
-    except ET.ParseError:
+    except (FileNotFoundError, NotADirectoryError, ET.ParseError):
         return None
 
     package_id = (root.findtext("packageId") or root.findtext("PackageId") or "").strip().lower()
@@ -199,7 +197,7 @@ def save_local_metadata_cache() -> None:
         return
     LOCAL_METADATA_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
     LOCAL_METADATA_CACHE_PATH.write_text(
-        json.dumps({"entries": load_local_metadata_cache()}, indent=2),
+        json.dumps({"entries": load_local_metadata_cache()}, separators=(",", ":")),
         encoding="utf-8",
     )
     _local_metadata_cache_dirty = False
@@ -341,6 +339,8 @@ def scan_game_version(local_mods_path: Path, config_path: Path) -> str:
 
 
 def dependencies_for_version(metadata: ModMetadata, game_version: str) -> set[str]:
+    if not metadata.dependencies_by_version:
+        return set(metadata.dependencies)
     def version_key(value):
         match = re.match(r"v?(\d+)\.(\d+)", value)
         return tuple(map(int, match.groups())) if match else (0, 0)
@@ -350,10 +350,8 @@ def dependencies_for_version(metadata: ModMetadata, game_version: str) -> set[st
     return set(metadata.dependencies) | set(selected)
 
 
-def dlc_excluded_mods(required: dict[str, WorkshopItem], item_paths: dict[str, Path],
-                      excluded_dlcs: set[str], game_version: str,
-                      mod_roots: tuple[Path, Path]) -> dict[str, tuple[str, ...]]:
-    if not excluded_dlcs:
+def remembered_dlc_metadata(missing: set[str], mod_roots: tuple[Path, Path]) -> dict[str, ModMetadata]:
+    if not missing:
         return {}
     # Remember previously read requirements when a mod is currently absent.
     # Unknown first-time downloads are checked on the mandatory post-download scan.
@@ -366,7 +364,7 @@ def dlc_excluded_mods(required: dict[str, WorkshopItem], item_paths: dict[str, P
             continue
         item_id = path.parents[1].name
         record = entry.get("metadata") if isinstance(entry, dict) else None
-        if item_id not in required or not isinstance(record, dict):
+        if item_id not in missing or not isinstance(record, dict):
             continue
         parent = path.parents[2]
         if parent not in parent_matches:
@@ -381,14 +379,26 @@ def dlc_excluded_mods(required: dict[str, WorkshopItem], item_paths: dict[str, P
             tuple(record.get("dependencies", [])), (), (),
             tuple((str(v), tuple(deps)) for v, deps in record.get("dependencies_by_version", [])),
         ))
+    return {item_id: metadata for item_id, (_, metadata) in remembered.items()}
+
+
+def dlc_excluded_mods(required: dict[str, WorkshopItem], item_paths: dict[str, Path],
+                      excluded_dlcs: set[str], game_version: str, mod_roots: tuple[Path, Path],
+                      preview_metadata: dict[Path, ModMetadata | None] | None = None) -> dict[str, tuple[str, ...]]:
+    if not excluded_dlcs:
+        return {}
+    installed = {}
+    for item_id, path in item_paths.items():
+        metadata = (preview_metadata[path] if preview_metadata is not None and path in preview_metadata
+                    else cached_mod_metadata(path, item_id))
+        if metadata is not None:
+            installed[item_id] = metadata
+    remembered = remembered_dlc_metadata(required.keys() - installed.keys(), mod_roots)
     corrections_by_id = {item_id: (package, dlc) for package, (item_id, dlc) in DLC_REQUIREMENT_CORRECTIONS.items()}
     item_packages = {}
-    graph: dict[str, set[str]] = {}
+    dependents: dict[str, set[str]] = {}
     for item_id in set(required) | set(item_paths):
-        path = item_paths.get(item_id)
-        metadata = cached_mod_metadata(path, item_id) if path is not None else None
-        if metadata is None:
-            metadata = remembered.get(item_id, (0, None))[1]
+        metadata = installed.get(item_id) or remembered.get(item_id)
         correction = corrections_by_id.get(item_id)
         package = metadata.package_id if metadata else correction[0] if correction else "workshop." + item_id
         item_packages[item_id] = package
@@ -397,16 +407,17 @@ def dlc_excluded_mods(required: dict[str, WorkshopItem], item_paths: dict[str, P
             deps.add(DLC_REQUIREMENT_CORRECTIONS[package][1])
         if correction:
             deps.add(correction[1])
-        graph.setdefault(package, set()).update(deps)
-    reasons = {dlc: {dlc} for dlc in excluded_dlcs}
-    changed = True
-    while changed:
-        changed = False
-        for package, deps in graph.items():
-            inherited = reasons.get(package, set()) | set().union(*(reasons.get(dependency, set()) for dependency in deps))
-            if inherited and inherited != reasons.get(package):
-                reasons[package] = inherited
-                changed = True
+        for dependency in deps:
+            dependents.setdefault(dependency, set()).add(package)
+    reasons: dict[str, set[str]] = {}
+    for dlc in excluded_dlcs:
+        pending = [dlc]
+        while pending:
+            package = pending.pop()
+            causes = reasons.setdefault(package, set())
+            if dlc not in causes:
+                causes.add(dlc)
+                pending.extend(dependents.get(package, ()))
     return {item: tuple(sorted(reasons[package])) for item, package in item_packages.items() if package in reasons}
 
 
@@ -510,19 +521,24 @@ def resolve_workshop_replacements(required, package_ids, ready_ids, always_enabl
         progress(f"Replacement: {title} ({old}) → {new_title} ({new}).")
     # Once an item has been read, its package ID can connect it to another
     # loadable entry selected by the current pack. This also handles future forks.
-    roots = {root.resolve() for root in mod_roots}
     remembered = {}
     pending = set(required) - (ready_ids & package_ids.keys()) - always_enabled - disabled
+    if not pending:
+        return replaced, titles, expected
+    roots = {root.resolve() for root in mod_roots}
+    parent_matches: dict[Path, bool] = {}
     for path_text, entry in load_local_metadata_cache().items():
-        if not pending:
-            break
         path = Path(path_text)
         if len(path.parents) < 3:
             continue
         item_id = path.parents[1].name
         metadata = entry.get("metadata", {}) if isinstance(entry, dict) else {}
-        if item_id in pending and metadata and metadata.get("package_id") and path.parents[2].resolve() in roots:
-            remembered[item_id] = metadata
+        if item_id in pending and metadata and metadata.get("package_id"):
+            parent = path.parents[2]
+            if parent not in parent_matches:
+                parent_matches[parent] = parent.resolve() in roots
+            if parent_matches[parent]:
+                remembered[item_id] = metadata
     if not remembered:
         return replaced, titles, expected
     by_package = {}
@@ -577,7 +593,7 @@ def scan_with_required(
         if local_package_ids.get(local_id):
             local_folders_by_package.setdefault(local_package_ids[local_id].lower(), []).append(path)
     for kept, extra in duplicate_folders:
-        local_folders_by_package.setdefault(read_package_id(kept).lower(), [kept]).append(extra)
+        local_folders_by_package[preview_metadata[kept].package_id.lower()].append(extra)
     reused_metadata = _local_metadata_cache_hits - cache_hits_before
     if reused_metadata:
         progress(f"Reused stat-verified metadata for {reused_metadata} unchanged local mod files.")
@@ -624,7 +640,8 @@ def scan_with_required(
         (workshop_path, local_mods_path), progress)
     excluded_dlcs = normalize_excluded_dlcs(excluded_dlcs)
     game_version = scan_game_version(local_mods_path, mods_config_path)
-    dlc_exclusions = dlc_excluded_mods(required, item_paths, excluded_dlcs, game_version, (workshop_path, local_mods_path))
+    dlc_exclusions = dlc_excluded_mods(required, item_paths, excluded_dlcs, game_version,
+                                       (workshop_path, local_mods_path), preview_metadata)
     dlc_excluded_items = {item: required.pop(item) for item in dlc_exclusions if item in required}
     # Exclusions win for the current live profile; the saved pins are untouched.
     always_enabled_ids.difference_update(dlc_exclusions)
@@ -670,11 +687,13 @@ def scan_with_required(
             progress(f"Kept installed {required_snapshot[old_id].title or old_id} ({old_id}): its replacement was deleted from Steam.")
     if deleted_entries:
         progress(f"Ignored {len(deleted_entries)} pack entries that Steam reports as deleted: {', '.join(deleted_entries)}.")
-    in_use = {path.resolve() for path in item_paths.values()}
+    in_use = None
     duplicate_local_copies: dict[str, tuple[Path, tuple[Path, ...]]] = {}
     for package, folders in local_folders_by_package.items():
         if len(folders) < 2:
             continue
+        if in_use is None:
+            in_use = {path.resolve() for path in item_paths.values()}
         kept = next((folder for folder in folders if folder.resolve() in in_use), folders[0])
         duplicate_local_copies[package] = (kept, tuple(folder for folder in folders if folder != kept))
         progress(f"Duplicate copies of {package} in the local Mods folder: {', '.join(folder.name for folder in folders)}. "

@@ -208,7 +208,8 @@ def startup_local_mods_path(saved: str | None, workshop_path: Path) -> Path:
         beside = None
     if beside:
         return beside
-    return Path(saved) if saved and not default_rimworld_mods_path().exists() else default_rimworld_mods_path()
+    default = default_rimworld_mods_path()
+    return Path(saved) if saved and not default.exists() else default
 
 
 def default_rimworld_mods_path() -> Path:

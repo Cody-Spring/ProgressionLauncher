@@ -66,13 +66,14 @@ class LoadOrderMixin:
 
     def watch_mod_folders(self) -> None:
         """Poll in the background. Confirm a change twice before refreshing the lists."""
+        self.folder_watch_timer = None
         if self.folder_read is None and not self._busy and self.watched_result is not None:
             paths = self.watched_mod_folders()
             self.folder_read = (paths, self.watched_result, background_read(mod_folder_snapshot, paths))
         if self.folder_read is not None:
             paths, result, future = self.folder_read
             if not future.done():
-                self.after(50, self.watch_mod_folders)
+                self.folder_watch_timer = self.after(50, self.watch_mod_folders)
                 return
             self.folder_read = None
             if not self._busy and result is self.watched_result and paths == self.watched_mod_folders():
@@ -92,7 +93,7 @@ class LoadOrderMixin:
                     self.folder_change_seen = None
                     self.load_installed_on_startup()
         if AUTO_FOLDER_WATCH:
-            self.after(FOLDER_WATCH_INTERVAL_MS, self.watch_mod_folders)
+            self.folder_watch_timer = self.after(FOLDER_WATCH_INTERVAL_MS, self.watch_mod_folders)
 
     def load_installed_on_startup(self) -> None:
         workshop = Path(self.workshop_path.get().strip())

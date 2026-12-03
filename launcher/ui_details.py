@@ -211,8 +211,8 @@ class DetailsMixin:
                 deps.add(DLC_REQUIREMENT_CORRECTIONS[metadata.package_id][1])
             if deps:
                 writer.heading("Requires")
-                for dep in sorted(deps, key=lambda package: self.dependency_status(package)[0].casefold()):
-                    name, kind, target = self.dependency_status(dep)
+                statuses = (self.dependency_status(package) for package in deps)
+                for name, kind, target in sorted(statuses, key=lambda status: status[0].casefold()):
                     writer.chip(name, kind, (lambda target=target, name=name: self.jump_to_mod(target, name)) if target else None)
                 writer.end_chips()
         if item_id or path:

@@ -224,15 +224,21 @@ def steam_log_dirs(workshop_path: Path) -> list[Path]:
 def folder_size(folder: Path) -> int:
     """Bytes in all files under the folder, 0 when it isn't there."""
     total = 0
-    try:
-        for root, _dirs, files in os.walk(folder):
-            for name in files:
-                try:
-                    total += os.stat(os.path.join(root, name)).st_size
-                except OSError:
-                    continue
-    except OSError:
-        return total
+    directories = [os.fspath(folder)]
+    while directories:
+        try:
+            with os.scandir(directories.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir():
+                            if not entry.is_symlink() and not (hasattr(entry, "is_junction") and entry.is_junction()):
+                                directories.append(entry.path)
+                        else:
+                            total += entry.stat().st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return total
 
 
@@ -471,7 +477,7 @@ class SteamDownloadTracker:
         return busy
 
     # Checking the folders -------------------------------------------------------------------
-    def _arrived(self, item_id: str, installed: set[str] | None) -> bool:
+    def _files_ready(self, item_id: str) -> bool:
         folder = self.workshop / item_id
         try:
             if not (folder / "About" / "About.xml").is_file():
@@ -481,7 +487,7 @@ class SteamDownloadTracker:
                 return False
         except OSError:
             return False
-        return installed is None or item_id in installed
+        return True
 
     def poll(self) -> bool:
         """Read what Steam did since the last poll. Returns True when anything changed."""
@@ -489,13 +495,14 @@ class SteamDownloadTracker:
             changed = self._read_logs()
             pending = [download for download in self.items.values() if download.state in {"queued", "downloading", "waiting"}]
             installed: set[str] | None = None
-            if any((self.workshop / download.item_id / "About" / "About.xml").is_file() for download in pending):
+            ready = {download.item_id for download in pending if self._files_ready(download.item_id)}
+            if ready:
                 try:
                     installed = steam_workshop_records(self.workshop)[0] if steam_client_acf_path(self.workshop).is_file() else None
                 except (OSError, ValueError, IndexError, RecursionError):
                     installed = None
             for download in pending:
-                if self._arrived(download.item_id, installed):
+                if download.item_id in ready and (installed is None or download.item_id in installed):
                     download.state = "done"
                     changed = True
                     continue

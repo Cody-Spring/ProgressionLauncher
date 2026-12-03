@@ -56,6 +56,7 @@ class ModListsMixin:
 
         self.library_entries = ([], [], [])
         self.search_matches = {}
+        self.marked_displays = {}
         queue_marks = self.steam_queue_marks()
         for kind, candidates, entries in zip(("active", "inactive", "missing"), groups, self.library_entries):
             active = kind == "active"
@@ -122,7 +123,7 @@ class ModListsMixin:
                 display = {"values": values, "category": category, "status": symbol, "status_text": status_text,
                            "source": source, "dual": dual, "tooltip": tooltip}
                 if queued:
-                    display["mark_id"] = provider_id
+                    self.marked_displays.setdefault(provider_id, []).append(display)
                 if state in {"Missing", "Needs SteamCMD", "Needs re-subscribe"}: tags.append("missing")
                 elif state == "DLC excluded": tags.append("excluded")
                 elif state == "Always Enabled": tags.append("pinned")

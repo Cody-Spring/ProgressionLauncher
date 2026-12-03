@@ -239,19 +239,20 @@ def show_single_instance_warning(existing_processes: list[str]) -> None:
         root.destroy()
 
 
-CACHE_PATH = app_data_dir() / "collection_cache.json"
+_DATA_DIR = app_data_dir()
+CACHE_PATH = _DATA_DIR / "collection_cache.json"
 BUNDLED_CACHE_PATH = asset_path("collection_cache.json")
-ALWAYS_ENABLED_PATH = app_data_dir() / "always_enabled.json"
-ACTION_HISTORY_PATH = app_data_dir() / "activity" / "mod_changes.json"
-ACTIVITY_LOG_PATH = app_data_dir() / "activity" / "activity.log"
+ALWAYS_ENABLED_PATH = _DATA_DIR / "always_enabled.json"
+ACTION_HISTORY_PATH = _DATA_DIR / "activity" / "mod_changes.json"
+ACTIVITY_LOG_PATH = _DATA_DIR / "activity" / "activity.log"
 _ACTIVITY_LOCK = threading.RLock()
-DISABLED_MODS_PATH = app_data_dir() / "disabled_mods.json"
-SETTINGS_PATH = app_data_dir() / "settings.json"
-MOD_SOURCES_PATH = app_data_dir() / "mod_sources.json"
+DISABLED_MODS_PATH = _DATA_DIR / "disabled_mods.json"
+SETTINGS_PATH = _DATA_DIR / "settings.json"
+MOD_SOURCES_PATH = _DATA_DIR / "mod_sources.json"
 # RimWorld appends this to a Workshop copy's package ID when a local copy shares it.
 STEAM_PACKAGE_POSTFIX = "_steam"
-LOCAL_METADATA_CACHE_PATH = app_data_dir() / "local_metadata_cache.json"
-SORT_CACHE_PATH = app_data_dir() / "sort_cache.json"
+LOCAL_METADATA_CACHE_PATH = _DATA_DIR / "local_metadata_cache.json"
+SORT_CACHE_PATH = _DATA_DIR / "sort_cache.json"
 STEAM_API_SEMAPHORE = threading.BoundedSemaphore(4)
 
 

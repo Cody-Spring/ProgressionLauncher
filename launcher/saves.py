@@ -5,6 +5,7 @@ import datetime as _dt
 import json
 import os
 import re
+import stat
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -40,30 +41,40 @@ class SaveFile:
     error: str = ""
 
 
-# Save headers already read, by (path, modified time), so reopening the picker is instant.
-_HEADER_CACHE: dict[tuple[str, float], SaveModList] = {}
+# Keep only the latest header for each save, including frequently rewritten autosaves.
+_HEADER_CACHE: dict[Path, tuple[tuple[int, int], SaveModList]] = {}
 
 
 def list_saves(folder: Path) -> list[SaveFile]:
     """Every .rws save in the folder, newest first, each with the mod list from its header."""
     try:
-        paths = [path for path in folder.iterdir() if path.suffix.lower() == ".rws" and path.is_file()]
+        with os.scandir(folder) as entries:
+            paths = [entry for entry in entries if os.path.splitext(entry.name)[1].lower() == ".rws"]
     except OSError:
         return []
     saves: list[SaveFile] = []
-    for path in paths:
+    for entry in paths:
+        path = Path(entry.path)
         try:
-            modified = path.stat().st_mtime
+            info = entry.stat()
         except OSError:
             continue
-        key = (str(path), modified)
-        mods, error = _HEADER_CACHE.get(key), ""
-        if mods is None:
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        signature = (info.st_mtime_ns, info.st_size)
+        cached = _HEADER_CACHE.get(path)
+        error = ""
+        if cached is not None and cached[0] == signature:
+            mods = cached[1]
+        else:
             try:
-                mods = _HEADER_CACHE[key] = read_save_mod_list(path)
+                mods = read_save_mod_list(path)
+                _HEADER_CACHE[path] = (signature, mods)
             except (OSError, ValueError) as exc:
+                mods = None
+                _HEADER_CACHE.pop(path, None)
                 error = str(exc)
-        saves.append(SaveFile(path, modified, mods, error))
+        saves.append(SaveFile(path, info.st_mtime, mods, error))
     saves.sort(key=lambda save: save.modified, reverse=True)
     return saves
 

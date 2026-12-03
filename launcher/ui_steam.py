@@ -408,13 +408,10 @@ class SteamActionsMixin:
             self.busy_message.set(self.steam_busy_text())
         if previous != marks:
             # Only the percentages moved: update those rows in place instead of rebuilding the lists.
-            for group in getattr(self, "library_entries", ()):
-                for entry in group:
-                    mark_id = entry.display.get("mark_id")
-                    if mark_id in marks and entry.display.get("status_text") != marks[mark_id]:
-                        entry.display["status_text"] = marks[mark_id]
-            for tree in getattr(self, "list_trees", ()):
-                tree.invalidate_paint()
+            for item_id, status_text in marks.items():
+                if previous[item_id] != status_text:
+                    for display in getattr(self, "marked_displays", {}).get(item_id, ()):
+                        display["status_text"] = status_text
 
     # --- Steam queue ----------------------------------------------------------------------
     STEAM_ACTION_LABELS = {"Subscribe on Steam", "Re-subscribe on Steam", "Unsubscribe and Delete", "Delete",

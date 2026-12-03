@@ -174,8 +174,9 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         self.folder_change_seen: frozenset | None = None
         self.folder_read = None
         self.watched_result = None
+        self.folder_watch_timer = None
         if AUTO_FOLDER_WATCH:
-            self.after(FOLDER_WATCH_INTERVAL_MS, self.watch_mod_folders)
+            self.folder_watch_timer = self.after(FOLDER_WATCH_INTERVAL_MS, self.watch_mod_folders)
         if AUTO_PACK_CHECK and self.check_pack_on_launch.get():
             self.after(400, self.start_pack_update_check)
         if getattr(sys, "frozen", False):
@@ -407,6 +408,12 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         else:
             window.destroy()
         return "break"
+
+    def destroy(self) -> None:
+        if getattr(self, "folder_watch_timer", None) is not None:
+            self.after_cancel(self.folder_watch_timer)
+            self.folder_watch_timer = None
+        super().destroy()
 
     def close_app(self) -> None:
         if self.update_in_progress:
