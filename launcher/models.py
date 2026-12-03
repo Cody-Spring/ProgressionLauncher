@@ -1,0 +1,98 @@
+"""Plain data classes shared across modules (WorkshopItem, ScanResult, ModMetadata, SortResult)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class WorkshopItem:
+    collection: str
+    item_id: str
+    title: str = ""
+    # Steam answered that this collection entry no longer exists (deleted or hidden).
+    deleted: bool = False
+    # Set for mods that come from a homebrew pack: that Steam collection's ID.
+    homebrew: str = ""
+
+
+@dataclass
+class ScanResult:
+    required: dict[str, WorkshopItem]
+    required_order: list[str]
+    installed_ids: set[str]
+    installed_package_ids: dict[str, str]
+    item_paths: dict[str, Path]
+    local_steamcmd_ids: set[str]
+    missing_ids: list[str]
+    unregistered_ids: list[str]
+    extra_ids: list[str]
+    ready_ids: list[str]
+    always_enabled_ids: set[str]
+    disabled_ids: set[str]
+    workshop_path: Path
+    local_mods_path: Path
+    mods_config_path: Path
+    merged_items: dict[str, str] = field(default_factory=dict)
+    excluded_dlcs: set[str] = field(default_factory=set)
+    dlc_exclusions: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    dlc_excluded_items: dict[str, WorkshopItem] = field(default_factory=dict)
+    replaced_items: dict[str, str] = field(default_factory=dict)
+    replacement_titles: dict[str, str] = field(default_factory=dict)
+    replacement_packages: dict[str, str] = field(default_factory=dict)
+    # Mods installed both from the Workshop and in the local Mods folder:
+    # item ID -> (Workshop copy, local copy). mod_sources records the copy in use.
+    dual_source_paths: dict[str, tuple[Path, Path]] = field(default_factory=dict)
+    mod_sources: dict[str, str] = field(default_factory=dict)
+    # Soft list moves (already folded into always_enabled_ids / disabled_ids): shown
+    # differently from pins and disables, and cleared by "Reset to Progression".
+    moved_active_ids: set[str] = field(default_factory=set)
+    moved_inactive_ids: set[str] = field(default_factory=set)
+    # Homebrew packs (see compose_pack): mods a "Remove from Progression" pack took out
+    # (item ID -> collection ID), each pack's title, and the pack's name for status text.
+    homebrew_removed: dict[str, str] = field(default_factory=dict)
+    homebrew_titles: dict[str, str] = field(default_factory=dict)
+    pack_name: str = "Progression"
+    # Subscribed Workshop mods whose folder Steam left empty while still listing them as installed.
+    broken_subscription_ids: set[str] = field(default_factory=set)
+    broken_titles: dict[str, str] = field(default_factory=dict)
+    preview_metadata: dict[Path, ModMetadata | None] = field(default_factory=dict, repr=False)
+    game_version: str = ""
+    folder_snapshot: frozenset | None = None
+    workshop_folder_ids: set[str] | None = None
+
+    def metadata_for_display(self, item_id: str) -> ModMetadata | None:
+        path = self.item_paths.get(item_id)
+        if path is None:
+            return None
+        if path not in self.preview_metadata:
+            self.preview_metadata[path] = cached_mod_metadata(path, item_id)
+        return self.preview_metadata[path]
+
+
+# A row in the mod lists: (state, source, label, item ID or None for game content).
+ModRow = tuple[str, str, str, "str | None"]
+
+
+@dataclass(frozen=True)
+class ModMetadata:
+    item_id: str
+    package_id: str
+    name: str
+    dependencies: tuple[str, ...]
+    load_after: tuple[str, ...]
+    load_before: tuple[str, ...]
+    dependencies_by_version: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class SortResult:
+    package_ids: list[str]
+    metadata_count: int
+    dependency_edges: int
+    load_rule_edges: int
+    broken_edges: int
+
+
+# Imported last: these modules import this one too.
+from .scanning import cached_mod_metadata

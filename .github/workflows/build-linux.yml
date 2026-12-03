@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - progressor.py
+      - launcher/**
       - build_linux.sh
       - tests/**
       - assets/**

@@ -1,0 +1,201 @@
+"""REPO_ROOT, asset_path(), the data-file paths (SETTINGS_PATH, CACHE_PATH, ...), opening folders, and the single-instance guard."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox
+
+from .config import app_data_dir
+
+
+# The folder holding progressor.py, assets/ and collection_cache.json.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INSTANCE_MUTEX_NAME = r"Local\ProgressionLauncher.SingleInstance"
+_INSTANCE_MUTEX_HANDLE = None
+
+
+def asset_path(name: str) -> Path:
+    bundle_root = Path(getattr(sys, "_MEIPASS", REPO_ROOT))
+    return bundle_root / name
+
+
+def executable_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return REPO_ROOT
+
+
+def open_folder(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+
+
+def running_launcher_process_names() -> list[str]:
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    invalid_handle = ctypes.c_void_p(-1).value
+    if snapshot == invalid_handle:
+        return []
+    current_pid = os.getpid()
+    processes: list[tuple[int, int, str]] = []
+    entry = ProcessEntry32W()
+    entry.dwSize = ctypes.sizeof(entry)
+    try:
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                processes.append(
+                    (
+                        int(entry.th32ProcessID),
+                        int(entry.th32ParentProcessID),
+                        str(entry.szExeFile),
+                    )
+                )
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+    current_entry = next((item for item in processes if item[0] == current_pid), None)
+    current_parent_pid = current_entry[1] if current_entry else 0
+    current_name = current_entry[2].lower() if current_entry else ""
+    ignored_pids = {current_pid}
+    if getattr(sys, "frozen", False):
+        parent_entry = next((item for item in processes if item[0] == current_parent_pid), None)
+        if parent_entry and parent_entry[2].lower() == current_name:
+            ignored_pids.add(current_parent_pid)
+
+    matches: list[str] = []
+    for process_id, _parent_id, executable_name in processes:
+        if process_id in ignored_pids:
+            continue
+        stem = Path(executable_name).stem.lower()
+        if stem == "progression launcher" or stem.startswith("progression launcher v"):
+            matches.append(executable_name)
+    return sorted(set(matches), key=str.lower)
+
+
+def acquire_single_instance() -> tuple[bool, list[str]]:
+    global _INSTANCE_MUTEX_HANDLE
+    if sys.platform != "win32":
+        try:
+            import fcntl
+
+            lock_path = app_data_dir() / "progression-launcher.lock"
+            handle = lock_path.open("w", encoding="utf-8")
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            handle.write(str(os.getpid()))
+            handle.truncate()
+            handle.flush()
+            _INSTANCE_MUTEX_HANDLE = handle
+            return True, []
+        except (ImportError, OSError):
+            return False, []
+    existing_processes = running_launcher_process_names()
+    if existing_processes:
+        return False, existing_processes
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.CreateMutexW(None, False, INSTANCE_MUTEX_NAME)
+    if not handle:
+        return False, []
+    if ctypes.get_last_error() == 183:
+        kernel32.CloseHandle(handle)
+        return False, []
+    _INSTANCE_MUTEX_HANDLE = handle
+    return True, []
+
+
+def release_single_instance() -> None:
+    global _INSTANCE_MUTEX_HANDLE
+    if sys.platform != "win32" and _INSTANCE_MUTEX_HANDLE:
+        try:
+            import fcntl
+
+            fcntl.flock(_INSTANCE_MUTEX_HANDLE, fcntl.LOCK_UN)
+            _INSTANCE_MUTEX_HANDLE.close()
+        except (ImportError, OSError):
+            pass
+        _INSTANCE_MUTEX_HANDLE = None
+    elif sys.platform == "win32" and _INSTANCE_MUTEX_HANDLE:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(_INSTANCE_MUTEX_HANDLE)
+        _INSTANCE_MUTEX_HANDLE = None
+
+
+def show_single_instance_warning(existing_processes: list[str]) -> None:
+    details = ""
+    if existing_processes:
+        details = f"\n\nDetected: {', '.join(existing_processes)}"
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        messagebox.showwarning(
+            "Progression Launcher is already running",
+            "Another Progression Launcher window or version is already running. "
+            "Close it before opening this launcher so both copies cannot modify "
+            f"RimWorld or SteamCMD at the same time.{details}",
+            parent=root,
+        )
+    finally:
+        root.destroy()
+
+
+CACHE_PATH = app_data_dir() / "collection_cache.json"
+BUNDLED_CACHE_PATH = asset_path("collection_cache.json")
+ALWAYS_ENABLED_PATH = app_data_dir() / "always_enabled.json"
+ACTION_HISTORY_PATH = app_data_dir() / "activity" / "mod_changes.json"
+ACTIVITY_LOG_PATH = app_data_dir() / "activity" / "activity.log"
+_ACTIVITY_LOCK = threading.RLock()
+DISABLED_MODS_PATH = app_data_dir() / "disabled_mods.json"
+SETTINGS_PATH = app_data_dir() / "settings.json"
+MOD_SOURCES_PATH = app_data_dir() / "mod_sources.json"
+# RimWorld appends this to a Workshop copy's package ID when a local copy shares it.
+STEAM_PACKAGE_POSTFIX = "_steam"
+LOCAL_METADATA_CACHE_PATH = app_data_dir() / "local_metadata_cache.json"
+SORT_CACHE_PATH = app_data_dir() / "sort_cache.json"
+STEAM_API_SEMAPHORE = threading.BoundedSemaphore(4)

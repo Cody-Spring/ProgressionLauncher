@@ -166,10 +166,10 @@ with tempfile.TemporaryDirectory() as temp:
             rescan.assert_called_once()
 
             ui.tree.selection_set('active:70000001'); ui.mod_selection_changed(ui.tree); ui.update()
-            with patch.object(app.messagebox, 'askyesno', return_value=False):
+            with patch.object(ui, 'ask_removal', return_value=False):
                 ui.subscribe_button.invoke()
             assert len(calls) == 1, 'Declining the confirmation does nothing'
-            with patch.object(app.messagebox, 'askyesno', return_value=True):
+            with patch.object(ui, 'ask_removal', return_value=True):
                 ui.subscribe_button.invoke()
             ui.update()
             assert calls[-1] == (game, 'unsubscribe', ['70000001']), calls
@@ -219,7 +219,7 @@ with tempfile.TemporaryDirectory() as temp:
 
         # Delete removes the SteamCMD copy and never touches custom-named local folders.
         ui.tree.selection_set('active:70000002'); ui.mod_selection_changed(ui.tree)
-        with patch.object(app.messagebox, 'askyesno', return_value=True) as ask, patch.object(app, 'steam_ugc_request') as steam_call, \
+        with patch.object(ui, 'ask_removal', return_value=True) as ask, patch.object(app, 'steam_ugc_request') as steam_call, \
                 patch.object(ui, 'load_installed_on_startup'):
             ui.remove_selected_mods()
             ui.update()
@@ -228,10 +228,11 @@ with tempfile.TemporaryDirectory() as temp:
         assert not (local / '70000002').exists() and (local / 'CustomCopy').is_dir()
 
         with patch.object(app, 'steam_ugc_request', side_effect=RuntimeError("Steam isn't running.")), \
-                patch.object(app.messagebox, 'showerror') as shown:
+                patch.object(app.messagebox, 'showwarning') as shown:
             ui.run_steam_subscription('subscribe', ['70000002'])
             ui.update()
             shown.assert_called_once()
+            assert "Steam isn't running" in shown.call_args.args[1], shown.call_args
         assert not ui._busy
         assert not errors, errors
         ui.destroy()

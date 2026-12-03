@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory() as temp:
 
         # Unsubscribe and Delete on a broken mod unsubscribes it too, not just removes the empty folder.
         ui.current_result = result
-        with patch.object(app.messagebox, 'askyesno', return_value=True) as ask, patch.object(ui, 'run_mod_removal') as removal:
+        with patch.object(ui, 'ask_removal', return_value=True) as ask, patch.object(ui, 'run_mod_removal') as removal:
             labels(ui.inactive_tree, 'inactive:222')
             ui.remove_selected_mods()
         removal.assert_called_once_with(['222'], ['222'])

@@ -6,6 +6,7 @@ on:
     branches: [master]
     paths:
       - progressor.py
+      - launcher/**
       - assets/**
       - packaging/hooks/**
       - progression_logo.png

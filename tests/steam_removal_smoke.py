@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Log wording says who removed the files.
     assert app.removal_summary('X (1)', True, 'steam', ' as Tester') == 'Unsubscribed as Tester from X (1). Steam removed its files.'
-    assert 'the launcher deleted them' in app.removal_summary('X (1)', True, 'launcher')
+    assert 'the launcher deleted the files it left behind' in app.removal_summary('X (1)', True, 'launcher')
     assert app.removal_summary('X (1)', False, '') == 'Deleted X (1).'
 
     # The launcher: Unsubscribe and Delete waits for Steam, and an empty leftover isn't "subscribed".

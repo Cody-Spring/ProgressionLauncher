@@ -1,0 +1,147 @@
+"""Reading a RimWorld save's mod list and planning Load list from save."""
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import DLC_PACKAGES
+from .system import STEAM_PACKAGE_POSTFIX
+from .models import ScanResult
+from .mod_state import mod_override
+from .mods_config import existing_ludeon_active_mods
+
+
+@dataclass(frozen=True)
+class SaveModList:
+    """The mods a RimWorld save was played with, read from the save's <meta> header."""
+    package_ids: tuple[str, ...]           # Lowercased, without RimWorld's "_steam" suffix, in load order.
+    steam_ids: dict[str, str]              # Package ID -> Workshop ID, for mods that came from the Workshop.
+    names: dict[str, str]                  # Package ID -> the name RimWorld showed.
+    game_version: str = ""
+
+
+def rimworld_saves_folder(mods_config_path: Path) -> Path:
+    """Saves sits beside Config in RimWorld's user data folder."""
+    return mods_config_path.parent.parent / "Saves"
+
+
+def read_save_mod_list(path: Path) -> SaveModList:
+    """Read only the header of a .rws save (they can be tens of MB): stop as soon as <meta> ends."""
+    meta = None
+    try:
+        with open(path, "rb") as handle:
+            for _event, element in ET.iterparse(handle, events=("end",)):
+                if element.tag == "meta":
+                    meta = element
+                    break
+                if element.tag in ("game", "scenario"):
+                    break  # Past the header without a <meta>.
+    except ET.ParseError as exc:
+        raise ValueError(f"{path.name} isn't a readable RimWorld save ({exc}).") from exc
+    if meta is None or meta.find("modIds") is None:
+        raise ValueError(f"{path.name} doesn't list the mods it was saved with.")
+
+    def items(tag: str) -> list[str]:
+        node = meta.find(tag)
+        return [(li.text or "").strip() for li in node.findall("li")] if node is not None else []
+
+    raw_ids, steam_ids, names = items("modIds"), items("modSteamIds"), items("modNames")
+    packages: dict[str, None] = {}
+    steam: dict[str, str] = {}
+    titles: dict[str, str] = {}
+    for index, raw in enumerate(raw_ids):
+        package = raw.lower()
+        if package.endswith(STEAM_PACKAGE_POSTFIX):
+            package = package[: -len(STEAM_PACKAGE_POSTFIX)]
+        if not package or package in packages:
+            continue
+        packages[package] = None
+        if len(steam_ids) == len(raw_ids) and steam_ids[index].isdigit() and steam_ids[index].strip("0"):
+            steam[package] = steam_ids[index]
+        if len(names) == len(raw_ids) and names[index]:
+            titles[package] = names[index]
+    return SaveModList(tuple(packages), steam, titles, (meta.findtext("gameVersion") or "").strip())
+
+
+@dataclass
+class SaveListPlan:
+    """What Load list from save changes so Active Mods hold exactly the save's mods."""
+    targets: dict[str, str]                # Item ID -> new choice (see MOD_CHOICE_STATES).
+    turn_on: list[str]
+    turn_off: list[str]
+    overridden: list[str]                  # Pins and disables the change replaces.
+    active_count: int                      # Mods from the save that will be in Active Mods.
+    to_subscribe: dict[str, str]           # Workshop ID -> name: in the save, not installed.
+    not_found: list[str]                   # Names of mods in the save that aren't installed or on the Workshop.
+    dlc_skipped: list[str]                 # Item IDs in the save that your DLC choices skip.
+    dlc_added: list[str]                   # DLC names the save used that you've excluded.
+    dlc_unused: list[str]                  # DLC names you load that the save didn't use.
+
+
+def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str, set[str]]) -> SaveListPlan:
+    """Match the save's mods to the mods you have, by package ID (Workshop ID breaks ties), and work
+    out the soft list moves that make Active Mods hold those mods and nothing else.
+
+    Moves are soft, like dragging mods between the lists: Reset to Progression puts them back and
+    Ctrl+Z undoes the whole load. A pin or disable is replaced only where it disagrees with the save."""
+    skipped = set(result.replaced_items) | set(result.merged_items)
+    pack = [item for item in result.required_order if item not in skipped]
+    extras = [item for item in result.extra_ids if item not in skipped and item not in result.required]
+    candidates = [item for item in pack + extras if item not in result.dlc_exclusions]
+    candidate_set = set(candidates)
+    by_package: dict[str, list[str]] = {}
+    for item_id in candidates:
+        package = result.installed_package_ids.get(item_id, "").lower() if item_id in result.installed_ids else ""
+        if package:
+            by_package.setdefault(package, []).append(item_id)
+    dlc_packages = {result.installed_package_ids.get(item, "").lower(): item for item in result.dlc_exclusions}
+
+    wanted: set[str] = set()
+    to_subscribe: dict[str, str] = {}
+    not_found: list[str] = []
+    dlc_skipped: list[str] = []
+    for package in save.package_ids:
+        if package.startswith("ludeon.rimworld"):
+            continue
+        steam = save.steam_ids.get(package, "")
+        steam = result.replaced_items.get(steam, result.merged_items.get(steam, steam))
+        options = by_package.get(package, [])
+        if steam and steam in options:
+            wanted.add(steam)
+        elif options:
+            wanted.add(next((item for item in options if item in result.required), options[0]))
+        elif steam in candidate_set:
+            wanted.add(steam)  # A pack mod that isn't downloaded yet: it shows in Missing Mods.
+        elif steam in result.dlc_exclusions or package in dlc_packages:
+            dlc_skipped.append(steam if steam in result.dlc_exclusions else dlc_packages[package])
+        elif steam in choices["active"]:
+            wanted.add(steam)  # Already subscribed from an earlier load; Steam is still downloading it.
+        elif steam:
+            to_subscribe[steam] = save.names.get(package) or package
+        else:
+            not_found.append(save.names.get(package) or package)
+
+    targets: dict[str, str] = {}
+    turn_on: list[str] = []
+    turn_off: list[str] = []
+    overridden: list[str] = []
+    for item_id in candidates:
+        in_pack = item_id in result.required
+        state = mod_override(item_id, choices)
+        on_now = state in ("pinned", "active") or (in_pack and state not in ("disabled", "inactive"))
+        want = item_id in wanted
+        if want == on_now:
+            continue
+        targets[item_id] = ("default" if in_pack else "active") if want else ("inactive" if in_pack else "default")
+        (turn_on if want else turn_off).append(item_id)
+        if state in ("pinned", "disabled"):
+            overridden.append(item_id)
+
+    save_dlcs = {package for package in save.package_ids if package in DLC_PACKAGES}
+    loaded_dlcs = set(existing_ludeon_active_mods(result.mods_config_path)) - set(result.excluded_dlcs)
+    return SaveListPlan(
+        targets, turn_on, turn_off, overridden, len(wanted), to_subscribe, not_found, dlc_skipped,
+        dlc_added=[name for package, name in DLC_PACKAGES.items() if package in save_dlcs and package in result.excluded_dlcs],
+        dlc_unused=[name for package, name in DLC_PACKAGES.items() if package in loaded_dlcs and package not in save_dlcs],
+    )
