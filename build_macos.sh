@@ -11,8 +11,28 @@ APP_DIR="$(pwd)"
 # which needs an Intel Python (an Intel Mac or runner).
 ARCH="${MAC_ARCH:-$(uname -m)}"
 
+# The launcher needs Python 3.10+ (CI builds with 3.12). Apple's /usr/bin/python3 is 3.9, so
+# look for a python.org install first. PYTHON=/path/to/python3 picks one explicitly.
+is_new_enough() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; }
+PY=""
+for candidate in ${PYTHON:-} python3.12 python3.13 python3.11 python3.10 python3; do
+  if command -v "$candidate" >/dev/null 2>&1 && is_new_enough "$candidate"; then
+    PY="$candidate"
+    break
+  fi
+done
+if [ -z "$PY" ]; then
+  echo "Python 3.10+ not found (python3 is $(python3 --version 2>&1))." >&2
+  echo "Install Python 3.12 from python.org, or set PYTHON=/path/to/python3." >&2
+  exit 1
+fi
+
+# A venv left over from an older Python builds an app that crashes on launch.
+if [ -x "$VENV/bin/python" ] && ! is_new_enough "$VENV/bin/python"; then
+  rm -rf "$VENV"
+fi
 if [ ! -x "$VENV/bin/python" ]; then
-  python3 -m venv "$VENV"
+  "$PY" -m venv "$VENV"
 fi
 
 "$VENV/bin/python" -m pip install --upgrade pip pyinstaller pillow
