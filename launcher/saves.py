@@ -1,6 +1,8 @@
 """Reading a RimWorld save's mod list and planning Load list from save."""
 from __future__ import annotations
 
+import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,75 @@ class SaveModList:
 def rimworld_saves_folder(mods_config_path: Path) -> Path:
     """Saves sits beside Config in RimWorld's user data folder."""
     return mods_config_path.parent.parent / "Saves"
+
+
+@dataclass
+class SaveFile:
+    """One save in the picker: its file, when it was last played, and its mod list (or why it can't be read)."""
+    path: Path
+    modified: float
+    mods: SaveModList | None
+    error: str = ""
+
+
+# Save headers already read, by (path, modified time), so reopening the picker is instant.
+_HEADER_CACHE: dict[tuple[str, float], SaveModList] = {}
+
+
+def list_saves(folder: Path) -> list[SaveFile]:
+    """Every .rws save in the folder, newest first, each with the mod list from its header."""
+    try:
+        paths = [path for path in folder.iterdir() if path.suffix.lower() == ".rws" and path.is_file()]
+    except OSError:
+        return []
+    saves: list[SaveFile] = []
+    for path in paths:
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        key = (str(path), modified)
+        mods, error = _HEADER_CACHE.get(key), ""
+        if mods is None:
+            try:
+                mods = _HEADER_CACHE[key] = read_save_mod_list(path)
+            except (OSError, ValueError) as exc:
+                error = str(exc)
+        saves.append(SaveFile(path, modified, mods, error))
+    saves.sort(key=lambda save: save.modified, reverse=True)
+    return saves
+
+
+def played_text(modified: float, now: float | None = None) -> str:
+    """When a save was last written, the way people say it: "5 min ago", "Yesterday", "Mar 4, 2026"."""
+    now = time.time() if now is None else now
+    seconds = max(0.0, now - modified)
+    if seconds < 60:
+        return "Just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        hours = int(seconds // 3600)
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    then, today = time.localtime(modified), time.localtime(now)
+    days = (time.mktime(today[:3] + (0, 0, 0, 0, 0, -1)) - time.mktime(then[:3] + (0, 0, 0, 0, 0, -1))) / 86400
+    if round(days) <= 1:
+        return "Yesterday"
+    if round(days) < 7:
+        return f"{round(days)} days ago"
+    return f"{time.strftime('%b', then)} {then.tm_mday}, {then.tm_year}"
+
+
+def major_version(version: str) -> str:
+    """ "1.6.4633 rev1261" -> "1.6"; "" when there's no version."""
+    match = re.match(r"\s*(\d+\.\d+)", version or "")
+    return match.group(1) if match else ""
+
+
+def version_mismatch(save_version: str, game_version: str) -> bool:
+    """True when the save was played on a different RimWorld release (1.5 vs 1.6), not just another build."""
+    save, game = major_version(save_version), major_version(game_version)
+    return bool(save and game and save != game)
 
 
 def read_save_mod_list(path: Path) -> SaveModList:
@@ -77,6 +148,11 @@ class SaveListPlan:
     dlc_skipped: list[str]                 # Item IDs in the save that your DLC choices skip.
     dlc_added: list[str]                   # DLC names the save used that you've excluded.
     dlc_unused: list[str]                  # DLC names you load that the save didn't use.
+
+    @property
+    def change_count(self) -> int:
+        """How many mods would change: the picker's "12 differences" badge."""
+        return len(self.targets) + len(self.to_subscribe)
 
 
 def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str, set[str]]) -> SaveListPlan:

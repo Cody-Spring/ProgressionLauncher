@@ -25,7 +25,8 @@ from .mod_state import (
     mod_override,
     set_mod_choice,
 )
-from .saves import plan_save_mod_list, read_save_mod_list, rimworld_saves_folder
+from .saves import list_saves, plan_save_mod_list, read_save_mod_list, rimworld_saves_folder
+from .save_dialogs import SavePickerDialog, SaveReviewDialog
 from .scanning import extra_mod_label, scan_with_required
 from .steamcmd import SetupCancelled, download_target_ids
 from .mods_config import write_mods_config
@@ -356,9 +357,9 @@ class LoadOrderMixin:
             self.progress(f"Reset to Progression: moved {len(moved)} mod(s) back. Pins and disables were kept. Ctrl+Z undoes this.")
 
     def load_list_from_save(self) -> None:
-        """Bottom bar > Load list from save: pick a .rws save, then Active Mods hold exactly the mods
-        that save was played with. Pack mods it didn't use move to Inactive, extras it used move to
-        Active, and mods it used that you don't have can be subscribed. One Ctrl+Z undoes it."""
+        """Bottom bar > Load list from save: pick a save in the launcher's save picker, review the changes, then
+        Active Mods hold the mods that save was played with. Pack mods it didn't use move to Inactive, extras it
+        used move to Active, and mods it used that you don't have can be subscribed. One Ctrl+Z undoes it."""
         if self._busy:
             self.progress("Wait for the current operation before loading a list from a save.")
             return
@@ -366,18 +367,22 @@ class LoadOrderMixin:
         if not result:
             messagebox.showinfo("Scan first", "Wait for the mod lists to load, then try again.", parent=self)
             return
-        saves = rimworld_saves_folder(Path(self.mods_config_path.get().strip() or result.mods_config_path))
-        chosen = filedialog.askopenfilename(
-            parent=self, title="Load list from save",
-            initialdir=str(saves if saves.is_dir() else Path.home()),
-            filetypes=[("RimWorld saves", "*.rws"), ("All files", "*.*")],
-        )
-        if not chosen:
+        try:
+            choices = load_mod_choices()
+        except (OSError, ValueError) as exc:
+            self.progress(f"Load list from save: {exc}")
+            messagebox.showerror("Load list from save", str(exc), parent=self)
             return
-        path = Path(chosen)
+        folder = rimworld_saves_folder(Path(self.mods_config_path.get().strip() or result.mods_config_path))
+        game_version = result.game_version or ""
+        picker = SavePickerDialog(self, folder, list_saves(folder),
+                                  lambda mods: plan_save_mod_list(result, mods, choices).change_count, game_version)
+        self.wait_window(picker)
+        if not picker.result:
+            return
+        path = picker.result
         try:
             save = read_save_mod_list(path)
-            choices = load_mod_choices()
         except (OSError, ValueError) as exc:
             self.progress(f"Load list from save: {exc}")
             messagebox.showerror("Load list from save", str(exc), parent=self)
@@ -386,65 +391,40 @@ class LoadOrderMixin:
         self.save_mod_titles.update(plan.to_subscribe)
         name = path.stem
 
-        def names(item_ids, limit=6) -> str:
-            shown = [self.mod_change_name(item_id) for item_id in list(item_ids)[:limit]]
-            more = len(item_ids) - len(shown)
-            return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
-
         def plural(count: int, word: str = "mod") -> str:
             return f"{count:,} {word}{'s' if count != 1 else ''}"
 
-        notes: list[str] = []
-        if plan.dlc_skipped:
-            notes.append(f"Skipped by your Skip DLC settings: {names(plan.dlc_skipped)}.")
-        if plan.dlc_added:
-            notes.append(f"The save used {', '.join(plan.dlc_added)}, which you skip. Turn it back on in Settings if you need it.")
-        if plan.dlc_unused:
-            notes.append(f"The save didn't use {', '.join(plan.dlc_unused)}. The launcher still loads it unless you skip it in Settings.")
-        if plan.not_found:
-            notes.append(f"Not installed and not from the Workshop: {', '.join(plan.not_found[:6])}"
-                         + (f" and {len(plan.not_found) - 6} more" if len(plan.not_found) > 6 else "") + ".")
         if not plan.targets and not plan.to_subscribe:
+            # Nothing to change: say so in the status line instead of a popup.
             message = f"Active Mods already match {name}."
+            if plan.not_found:
+                message += f" {plural(len(plan.not_found))} it used can't be found: {', '.join(plan.not_found[:6])}" + (
+                    f" and {len(plan.not_found) - 6} more" if len(plan.not_found) > 6 else "") + "."
             self.progress(f"Load list from save: {message}")
-            messagebox.showinfo("Load list from save", "\n\n".join([message, *notes]), parent=self)
             return
 
-        lines = [f"Make Active Mods match the {plural(plan.active_count + len(plan.to_subscribe))} {name} was saved with?"]
-        if plan.turn_on:
-            lines.append(f"Move to Active: {plural(len(plan.turn_on))} ({names(plan.turn_on)})")
-        if plan.turn_off:
-            lines.append(f"Move to Inactive: {plural(len(plan.turn_off))} ({names(plan.turn_off)})")
-        if plan.overridden:
-            lines.append(f"This changes {plural(len(plan.overridden))} you pinned or disabled: {names(plan.overridden)}.")
-        if plan.to_subscribe:
-            lines.append(f"Not installed: {plural(len(plan.to_subscribe))}. You can choose to subscribe on Steam next.")
-        lines += notes
-        lines.append("The launcher sorts the load order as usual. Ctrl+Z or Reset to Progression puts your list back.")
-        if not messagebox.askyesno("Load list from save", "\n\n".join(lines), parent=self):
+        review = SaveReviewDialog(self, name, plan, choices, save_version=save.game_version, game_version=game_version)
+        self.wait_window(review)
+        if review.result is None:
             return
-
-        subscribe: list[str] = []
-        if plan.to_subscribe:
-            ids = list(plan.to_subscribe)
-            if messagebox.askyesno(
-                "Subscribe on Steam",
-                f"{name} also used {plural(len(ids))} you don't have: {names(ids, 8)}.\n\n"
-                "Subscribe to them on Steam? They join Active Mods once Steam has downloaded them.",
-                parent=self,
-            ):
-                subscribe = ids
-        targets = dict(plan.targets)
+        targets, subscribe = review.result
+        targets = dict(targets)
         targets.update(dict.fromkeys(subscribe, "active"))
-        if targets and not self.change_mod_overrides(targets, None, f"Load list from {name}"):
+        if not targets:
             return
-        summary = (f"Loaded the mod list from {name}: {plural(len(plan.turn_on))} moved to Active, "
-                   f"{plural(len(plan.turn_off))} moved to Inactive")
-        if plan.overridden:
-            summary += f", {len(plan.overridden)} pin(s) or disable(s) replaced"
+        if not self.change_mod_overrides(targets, None, f"Load list from {name}"):
+            return
+        moved_on = sum(1 for item_id in targets if item_id in plan.turn_on)
+        moved_off = sum(1 for item_id in targets if item_id in plan.turn_off)
+        replaced = sum(1 for item_id in plan.overridden if item_id in targets)
+        skipped = len(plan.turn_on) + len(plan.turn_off) + len(plan.to_subscribe) - moved_on - moved_off - len(subscribe)
+        summary = (f"Loaded the mod list from {name}: {plural(moved_on)} moved to Active, "
+                   f"{plural(moved_off)} moved to Inactive")
+        if replaced:
+            summary += f", {replaced} pin(s) or disable(s) replaced"
+        if skipped:
+            summary += f", {plural(skipped, 'change')} skipped"
         self.progress(summary + ". Ctrl+Z undoes this.")
-        for note in notes:
-            self.progress(f"Load list from save: {note}")
         if subscribe:
             self.run_steam_subscription("subscribe", subscribe)
 

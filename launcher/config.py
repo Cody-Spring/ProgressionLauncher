@@ -62,6 +62,7 @@ DLC_REQUIREMENT_CORRECTIONS = {
 }
 
 WORKSHOP_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
+WORKSHOP_SEARCH_URL = "https://steamcommunity.com/workshop/browse/?appid=294100&searchtext={query}"
 COLLECTION_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/"
 PUBLISHED_FILE_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
 STEAM_RUN_RIMWORLD = "steam://rungameid/294100"
