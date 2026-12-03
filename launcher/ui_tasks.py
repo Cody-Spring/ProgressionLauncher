@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -18,9 +17,19 @@ from pathlib import Path
 from tkinter import messagebox
 
 from .config import APP_VERSION, STEAM_RUN_RIMWORLD
-from .updater import LauncherUpdate, check_for_update, stage_windows_update, start_windows_handoff
+from .updater import (
+    LauncherUpdate,
+    check_for_update,
+    mac_app_bundle,
+    mac_update_blocker,
+    stage_mac_update,
+    stage_windows_update,
+    start_mac_handoff,
+    start_windows_handoff,
+)
 from .models import ScanResult, WorkshopItem
 from .steam_paths import find_or_install_steamcmd, rimworld_is_running
+from .system import launcher_machine, running_under_rosetta
 from .workshop_api import fetch_remote_update_times, load_collection_cache
 from .homebrew import annotate_homebrew, compose_pack, load_homebrew_packs, pack_changes
 from .mod_state import append_activity_log
@@ -80,8 +89,11 @@ class TasksMixin:
 
     def start_update_check(self) -> None:
         def worker() -> None:
+            if running_under_rosetta():
+                self.progress("This is the Intel build running on an Apple Silicon Mac. "
+                              "The arm64 build from the Releases page runs natively and faster.")
             try:
-                update = check_for_update(APP_VERSION, sys.platform, platform.machine())
+                update = check_for_update(APP_VERSION, sys.platform, launcher_machine())
             except (OSError, ValueError, TypeError, AttributeError, KeyError):
                 return  # An offline launcher remains usable.
             if update:
@@ -93,13 +105,19 @@ class TasksMixin:
         self.run_worker(worker)
 
     def can_install_launcher_update(self) -> bool:
-        return bool(self.launcher_update and self.launcher_update.checksum_available
-                    and sys.platform == "win32" and getattr(sys, "frozen", False)
-                    and Path(sys.executable).suffix.lower() == ".exe")
+        if not (self.launcher_update and self.launcher_update.checksum_available and getattr(sys, "frozen", False)):
+            return False
+        if sys.platform == "darwin":
+            return not mac_update_blocker(mac_app_bundle(Path(sys.executable)))
+        return sys.platform == "win32" and Path(sys.executable).suffix.lower() == ".exe"
 
     def show_launcher_update(self, update: LauncherUpdate) -> None:
         self.launcher_update = update
         self.update_label.set(f"Update available · v{update.version}")
+        if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            blocker = mac_update_blocker(mac_app_bundle(Path(sys.executable)))
+            if blocker:
+                self.progress(f"Launcher v{update.version} must be downloaded by hand: {blocker}")
         self.update_button.configure(
             text="Update & restart" if self.can_install_launcher_update() else "Download update",
             state="disabled" if self._busy else "normal",
@@ -129,7 +147,10 @@ class TasksMixin:
 
         def worker() -> None:
             try:
-                staged, checksum = stage_windows_update(update, executable, self.progress, report_download)
+                if sys.platform == "darwin":
+                    staged, checksum = stage_mac_update(update, mac_app_bundle(executable), self.progress, report_download)
+                else:
+                    staged, checksum = stage_windows_update(update, executable, self.progress, report_download)
             except (OSError, ValueError, RuntimeError) as exc:
                 self.after(0, self.launcher_update_failed, str(exc))
             else:
@@ -153,9 +174,12 @@ class TasksMixin:
     def finish_launcher_update(self, executable: Path, staged: Path, checksum: str) -> None:
         try:
             self.save_configured_paths()
-            start_windows_handoff(executable, staged, checksum)
+            if sys.platform == "darwin":
+                start_mac_handoff(mac_app_bundle(executable), staged)
+            else:
+                start_windows_handoff(executable, staged, checksum)
         except (OSError, ValueError, KeyError) as exc:
-            shutil.rmtree(staged.parent, ignore_errors=True)
+            shutil.rmtree(staged.parent.parent if sys.platform == "darwin" else staged.parent, ignore_errors=True)
             self.launcher_update_failed(str(exc))
             return
         self.destroy()

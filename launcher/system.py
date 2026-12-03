@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import subprocess
 import sys
 import threading
@@ -27,6 +28,59 @@ def executable_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return REPO_ROOT
+
+
+ROSETTA_INSTALL_COMMAND = "softwareupdate --install-rosetta --agree-to-license"
+
+
+def _mac_sysctl_flag(name: str) -> bool:
+    """True when the macOS sysctl `name` reads 1. Unknown keys (Intel Macs) and other systems read False."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        result = subprocess.run(["/usr/sbin/sysctl", "-in", name], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return str(getattr(result, "stdout", "") or "").strip() == "1"
+
+
+def is_apple_silicon() -> bool:
+    """An M-series Mac, also when this process is the Intel build running under Rosetta."""
+    return _mac_sysctl_flag("hw.optional.arm64")
+
+
+def running_under_rosetta() -> bool:
+    """The Intel build running on an Apple Silicon Mac."""
+    return _mac_sysctl_flag("sysctl.proc_translated")
+
+
+def rosetta_installed() -> bool:
+    try:
+        result = subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return getattr(result, "returncode", 1) == 0
+
+
+def launcher_machine() -> str:
+    """The CPU to pick launcher updates for. Any Apple Silicon Mac gets the arm64 build,
+    so someone running the Intel build under Rosetta moves to the native one."""
+    if sys.platform == "darwin" and is_apple_silicon():
+        return "arm64"
+    return platform.machine()
+
+
+def steamcmd_needs_rosetta() -> bool:
+    """Valve's macOS SteamCMD is Intel-only, so Apple Silicon Macs need Rosetta 2 to run it."""
+    return sys.platform == "darwin" and is_apple_silicon() and not rosetta_installed()
+
+
+def rosetta_missing_message() -> str:
+    return (
+        "SteamCMD is Intel-only on Mac, so it needs Apple's Rosetta 2 on Apple Silicon Macs. "
+        f"To install Rosetta, open Terminal and run:\n\n{ROSETTA_INSTALL_COMMAND}\n\n"
+        "Or choose Subscribe on Steam instead. Steam downloads mods without Rosetta."
+    )
 
 
 def open_folder(path: Path) -> None:
