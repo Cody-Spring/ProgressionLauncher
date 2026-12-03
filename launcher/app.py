@@ -10,6 +10,7 @@ from tkinter import BooleanVar, messagebox, ttk
 
 from .config import (
     APP_NAME,
+    APP_VERSION,
     AUTO_FOLDER_WATCH,
     AUTO_PACK_CHECK,
     DLC_PACKAGES,
@@ -167,6 +168,7 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         for window_class in ("Tk", "Toplevel"):
             self.bind_class(window_class, "<Map>", self.window_mapped, add="+")
         self.protocol("WM_DELETE_WINDOW", self.close_app)
+        self.setup_mac_app_menu()
         self.after(1, self.load_installed_on_startup)
         self.folder_snapshot: frozenset | None = None
         self.folder_change_seen: frozenset | None = None
@@ -369,6 +371,42 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
             style.map(name, fieldbackground=[("readonly", Rim.FIELD)], foreground=[("readonly", Rim.TEXT)],
                       selectbackground=[("readonly", Rim.FIELD)], selectforeground=[("readonly", Rim.TEXT)],
                       background=[(state, color) for state in every_state])
+
+    def setup_mac_app_menu(self) -> None:
+        """macOS: the app menu's About and Settings… (Cmd+,) items, Quit (Cmd+Q) through close_app so
+        settings are saved, and Cmd+W / Cmd+M for the front window."""
+        if sys.platform != "darwin":
+            return
+        try:
+            self.createcommand("tkAboutDialog", self.show_about)
+            self.createcommand("::tk::mac::ShowPreferences", lambda *_args: self.show_settings())
+            self.createcommand("::tk::mac::Quit", self.close_app)
+        except tk.TclError:
+            return
+        self.bind_all("<Command-w>", self.close_front_window, add="+")
+        self.bind_all("<Command-m>", lambda _event: (self.iconify(), "break")[1], add="+")
+
+    def show_about(self) -> None:
+        messagebox.showinfo(
+            f"About {APP_NAME}",
+            f"{APP_NAME}\nVersion {APP_VERSION}\n\nThe launcher for the Progression RimWorld modpack.",
+            parent=self,
+        )
+
+    def close_front_window(self, event=None) -> str:
+        """Cmd+W closes a dialog the way its close button does, and minimizes the main window
+        (Cmd+Q quits), so a stray Cmd+W never drops running Steam work."""
+        widget = getattr(event, "widget", None)
+        window = widget.winfo_toplevel() if isinstance(widget, tk.Misc) else self
+        if window is self:
+            self.iconify()
+            return "break"
+        handler = window.protocol("WM_DELETE_WINDOW")
+        if handler:
+            self.tk.call(handler)
+        else:
+            window.destroy()
+        return "break"
 
     def close_app(self) -> None:
         if self.update_in_progress:

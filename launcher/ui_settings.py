@@ -22,6 +22,7 @@ from .steam_paths import (
     resolved_executable_path,
     rimworld_mods_path_beside,
 )
+from .system import rosetta_missing_message, steamcmd_needs_rosetta
 from .workshop_api import load_collection_cache
 from .homebrew import (
     HOMEBREW_MODES,
@@ -405,13 +406,15 @@ class SettingsMixin:
         def worker() -> None:
             try:
                 installed_path = install_steamcmd(self.progress)
+                needs_rosetta = steamcmd_needs_rosetta()
                 self.after(0, lambda: self.steamcmd_path.set(str(installed_path)))
                 self.after(0, self.save_configured_paths)
                 self.after(
                     0,
                     lambda: messagebox.showinfo(
                         "SteamCMD installed",
-                        f"SteamCMD was installed and configured at:\n\n{installed_path}",
+                        f"SteamCMD was installed and configured at:\n\n{installed_path}"
+                        + (f"\n\n{rosetta_missing_message()}" if needs_rosetta else ""),
                     ),
                 )
             except (RuntimeError, OSError, urllib.error.URLError, zipfile.BadZipFile) as exc:

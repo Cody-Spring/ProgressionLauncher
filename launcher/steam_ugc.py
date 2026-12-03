@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -367,6 +368,50 @@ def run_steam_ugc_helper(arguments: list[str]) -> int:
     return 0 if report["ok"] else 1
 
 
+MACHO_CPU_TYPES = {0x01000007: "x86_64", 0x0100000C: "arm64"}
+
+
+def macho_architectures(path: Path) -> set[str]:
+    """The CPU types in a macOS library (thin or universal). Empty when the file can't be read."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(4096)
+    except OSError:
+        return set()
+    if len(header) < 8:
+        return set()
+    magic = int.from_bytes(header[:4], "big")
+    if magic in {0xCAFEBABE, 0xCAFEBABF}:  # Universal: big-endian fat header, then one entry per CPU.
+        entry_size = 20 if magic == 0xCAFEBABE else 32
+        count = int.from_bytes(header[4:8], "big")
+        found = set()
+        for index in range(min(count, 16)):
+            start = 8 + index * entry_size
+            if start + 4 > len(header):
+                break
+            cpu = int.from_bytes(header[start:start + 4], "big")
+            found.add(MACHO_CPU_TYPES.get(cpu, f"cpu {cpu:#x}"))
+        return found
+    if magic in {0xCFFAEDFE, 0xCEFAEDFE}:  # Thin, little-endian (every Mac since PowerPC).
+        cpu = int.from_bytes(header[4:8], "little")
+        return {MACHO_CPU_TYPES.get(cpu, f"cpu {cpu:#x}")}
+    return set()
+
+
+def mac_steam_libraries_for_this_cpu(libraries: list[Path]) -> list[Path]:
+    """Keep the Steam libraries this launcher can load. An Apple Silicon launcher can't load an
+    Intel-only library, so say that plainly instead of letting the helper fail."""
+    machine = platform.machine().lower()
+    usable = [path for path in libraries if machine in macho_architectures(path) or not macho_architectures(path)]
+    if usable:
+        return usable
+    found = ", ".join(sorted(set().union(*(macho_architectures(path) for path in libraries))))
+    raise RuntimeError(
+        f"RimWorld's Steam library is built for {found} only, so this {machine} launcher can't use it to subscribe. "
+        "Subscribe from the mod's Workshop page in Steam instead, or update RimWorld through Steam and try again."
+    )
+
+
 def steam_ugc_request(game_root: Path, action: str, item_ids: list[str], *, timeout: float = 90.0) -> dict:
     """Run one Steam Workshop request in a short-lived helper process.
 
@@ -378,6 +423,8 @@ def steam_ugc_request(game_root: Path, action: str, item_ids: list[str], *, time
         raise RuntimeError(
             f"Couldn't find RimWorld's Steam library in {game_root}. Check the Local Mods folder in Settings > File Locations."
         )
+    if sys.platform == "darwin":
+        libraries = mac_steam_libraries_for_this_cpu(libraries)
     numeric = [item_id for item_id in item_ids if item_id.isdigit()]
     if not numeric:
         raise RuntimeError("Only Steam Workshop mods can be subscribed to.")

@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 from .config import APP_ID, APP_NAME, STEAMCMD_DOWNLOAD_URLS, app_data_dir
-from .system import executable_dir
+from .system import executable_dir, rosetta_missing_message, steamcmd_needs_rosetta
 
 
 def windows_registry_steam_roots() -> list[Path]:
@@ -409,6 +409,8 @@ def install_steamcmd(progress) -> Path:
 
 
 def find_or_install_steamcmd(progress) -> Path:
+    if steamcmd_needs_rosetta():
+        raise RuntimeError(rosetta_missing_message())
     existing = find_steamcmd()
     if existing and sys.platform == "linux" and (existing.name == "steamcmd" or not os.access(existing.parent, os.W_OK)):
         # Distribution wrappers can change their working directory internally.
@@ -422,6 +424,14 @@ def find_or_install_steamcmd(progress) -> Path:
         return existing
     progress("SteamCMD is not installed or could not be detected; installing it from Valve...")
     return install_steamcmd(progress)
+
+
+# Match the game's own executable, not any command line that mentions RimWorld: the launcher's
+# Steam helper is started with the path to RimWorldMac.app's Steam library.
+RIMWORLD_PROCESS_PATTERNS = {
+    "darwin": r"\.app/Contents/MacOS/RimWorld[^/[:space:]]*([[:space:]]|$)",
+    "linux": r"(^|/)RimWorld[^/[:space:]]*([[:space:]]|$)",
+}
 
 
 def rimworld_is_running() -> bool:
@@ -438,7 +448,7 @@ def rimworld_is_running() -> bool:
             return "RimWorld" in result.stdout
         if sys.platform in {"darwin", "linux"}:
             result = subprocess.run(
-                ["pgrep", "-if", "RimWorld" if sys.platform == "darwin" else r"(^|/)RimWorld[^/[:space:]]*([[:space:]]|$)"],
+                ["pgrep", "-if", RIMWORLD_PROCESS_PATTERNS[sys.platform]],
                 capture_output=True,
                 text=True,
                 errors="replace",
