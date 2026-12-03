@@ -89,6 +89,37 @@ def reuse_current_workshop_copies(result: ScanResult, candidates: list[str], rem
     return reused
 
 
+def move_duplicate_local_copies(result: ScanResult, progress) -> list[Path]:
+    """Move extra local copies of one package out of the Mods folder, into the launcher's backups."""
+    if not result.duplicate_local_copies:
+        return []
+    if rimworld_is_running():
+        raise RuntimeError("Close RimWorld before cleaning up duplicate mod copies.")
+    local_root = result.local_mods_path.resolve()
+    repair_root = app_data_dir().resolve() / "repair_backups"
+    repair_root.mkdir(parents=True, exist_ok=True)
+    backup_root = Path(tempfile.mkdtemp(prefix="duplicate-local-copies-", dir=repair_root)).resolve()
+    if backup_root.parent != repair_root:
+        raise RuntimeError("Unexpected duplicate-mod backup path.")
+    records, moved = [], []
+    for package, (kept, extras) in sorted(result.duplicate_local_copies.items()):
+        for extra in extras:
+            # Never move the Mods folder itself, a redirected child, or the copy in use.
+            if (not extra.is_dir() or path_is_junction_or_link(extra) or extra.resolve().parent != local_root
+                    or extra.resolve() == kept.resolve()):
+                progress(f"Left {extra} in place: it isn't a plain folder inside the local Mods folder.")
+                continue
+            target = backup_root / extra.name
+            if target.exists():
+                raise RuntimeError(f"Unexpected duplicate-mod move path for {extra.name}.")
+            shutil.move(str(extra), str(target))
+            records.append({"package_id": package, "original": str(extra), "backup": str(target), "kept": str(kept)})
+            (backup_root / "restoration.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
+            moved.append(extra)
+            progress(f"Moved the extra copy {extra.name} of {package} to {target}; RimWorld will load {kept.name}.")
+    return moved
+
+
 def path_is_junction_or_link(path: Path) -> bool:
     if path.is_symlink():
         return True

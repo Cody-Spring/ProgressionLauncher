@@ -144,6 +144,27 @@ def write_mods_config(
     return result.mods_config_path
 
 
+def unloadable_kept_on_message(result: ScanResult, item_ids: set[str]) -> str:
+    """Name each mod you chose to load that RimWorld can't load, and say why."""
+    lines = []
+    for item_id in sorted(item_ids, key=mod_item_sort_key):
+        item = result.required.get(item_id)
+        metadata = result.metadata_for_display(item_id) if item_id in result.item_paths else None
+        title = (item.title if item else "") or (metadata.name if metadata else "") or item_id
+        choice = "moved to Active" if item_id in result.moved_active_ids else "pinned to always load"
+        if item_id not in result.installed_ids:
+            reason = "it isn't installed. Subscribe to it or download a local copy"
+        elif item_id in result.unregistered_ids:
+            reason = "only a Workshop folder Steam doesn't list is there. Subscribe to it again or download a local copy"
+        else:
+            reason = "its About.xml has no packageId, so RimWorld can't load it"
+        name = title if title == item_id else f"{title} ({item_id})"
+        lines.append(f"• {name}: {choice}, but {reason}.")
+    return ("Cannot launch: these mods are set to load, but RimWorld can't load them:\n"
+            + "\n".join(lines)
+            + "\nFix them, or move them back to Inactive.")
+
+
 def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: bool = False) -> SortResult:
     """Apply choices and verify the on-disk profile before any live Steam launch."""
     if rimworld_is_running():
@@ -155,10 +176,7 @@ def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: b
         or item_id in result.unregistered_ids
     }
     if unavailable or invalid:
-        raise RuntimeError(
-            "Cannot launch: Always Enabled mod(s) are missing or not loadable: "
-            + ", ".join(sorted(unavailable | invalid))
-        )
+        raise RuntimeError(unloadable_kept_on_message(result, unavailable | invalid))
     if (result.missing_ids or result.unregistered_ids) and not allow_missing:
         raise RuntimeError("Cannot launch: required mods are missing or not loadable. Use PLAY NOW to install them.")
     sort_result = get_or_build_sort_result(result, progress)
@@ -178,6 +196,6 @@ def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: b
 
 # Imported last: these modules import this one too.
 from .models import ScanResult, SortResult
-from .mod_state import config_package_ids
+from .mod_state import config_package_ids, mod_item_sort_key
 from .steam_ugc import backup_file
 from .sorting import get_or_build_sort_result, save_cached_sort_result, verify_merged_replacements

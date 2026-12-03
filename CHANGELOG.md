@@ -2,6 +2,9 @@
 
 ## Changes from Original
 
+- Stop downloading a second copy of a Progression mod you already have in the Mods folder under its own folder name (a hand-placed copy or one from another mod manager). The launcher now matches it by package ID, uses it, and no longer subscribes to it or downloads it with SteamCMD.
+- Catch the same mod sitting in the local Mods folder more than once, which RimWorld can't load reliably. The scan names the copies, and PLAY NOW offers to move the extras to the launcher's backup folder. Two hand-placed copies no longer stop the scan with an error.
+- PLAY NOW's "Always Enabled mod(s) are missing" error now names each mod, says whether you moved it to Active or pinned it, and why RimWorld can't load it.
 - Mac: the app menu's About and Settings… (Cmd+,) items work, Cmd+Q quits the same way as closing the window (settings are saved, running Steam work is asked about), Cmd+W closes the front dialog (and minimizes the main window), and Cmd+M minimizes.
 - Mac: builds now come as a .dmg with an Applications shortcut to drag the app into.
 - Mac: "Update & restart" installs launcher updates in place, like on Windows. The new version is checked against its published checksum, and if it fails to start the previous version is put back. A launcher running from Downloads (macOS's temporary copy) or a read-only folder still offers "Download update" and says why.

@@ -269,7 +269,8 @@ def read_installed_metadata(item_paths: dict[str, Path], item_ids: list[str]) ->
 
 def scan_mod_folder(root_path: Path, *, include_custom: bool = False,
                     preview_metadata: dict[Path, ModMetadata | None] | None = None,
-                    folder_snapshot: set | None = None) -> tuple[set[str], dict[str, str], dict[str, Path]]:
+                    folder_snapshot: set | None = None,
+                    duplicate_paths: list[tuple[Path, Path]] | None = None) -> tuple[set[str], dict[str, str], dict[str, Path]]:
     installed_ids: set[str] = set()
     package_ids: dict[str, str] = {}
     item_paths: dict[str, Path] = {}
@@ -306,7 +307,10 @@ def scan_mod_folder(root_path: Path, *, include_custom: bool = False,
         else:
             continue
         if item_id in item_paths:
-            raise RuntimeError(f"Duplicate local mod package in {item_paths[item_id]} and {child}")
+            if duplicate_paths is None:
+                raise RuntimeError(f"Duplicate local mod package in {item_paths[item_id]} and {child}")
+            duplicate_paths.append((item_paths[item_id], child))
+            continue
         installed_ids.add(item_id)
         item_paths[item_id] = child
         if metadata and metadata.package_id:
@@ -443,6 +447,57 @@ def verified_aspen_provider(mod_path: Path, config_path: Path, local_mods_path: 
     return False
 
 
+def remembered_workshop_packages(item_ids) -> dict[str, str]:
+    """Package IDs read earlier from any <id>/About/About.xml, for Workshop items not on disk now."""
+    wanted, found = set(item_ids), {}
+    if not wanted:
+        return found
+    for path_text, entry in load_local_metadata_cache().items():
+        path = Path(path_text)
+        if len(path.parents) < 2 or path.parents[1].name not in wanted:
+            continue
+        metadata = entry.get("metadata") if isinstance(entry, dict) else None
+        if isinstance(metadata, dict) and metadata.get("package_id"):
+            found.setdefault(path.parents[1].name, str(metadata["package_id"]).lower())
+    return found
+
+
+def adopt_local_copies(required, steam_ready_ids, workshop_package_ids, local_ids, local_package_ids,
+                       local_paths, progress) -> set[str]:
+    """Let a local copy under any folder name stand in for a pack mod with the same package ID.
+
+    Without this the pack entry looks missing, and Subscribe or a SteamCMD download
+    would add a second copy of a mod that is already installed.
+    """
+    pending = [item_id for item_id in required
+               if item_id.isdigit() and item_id not in steam_ready_ids and item_id not in local_ids]
+    if not pending:
+        return set()
+    by_package: dict[str, str] = {}
+    for local_id in sorted(local_ids):
+        package = local_package_ids.get(local_id, "").lower()
+        if package and not local_id.isdigit():
+            by_package.setdefault(package, local_id)
+    if not by_package:
+        return set()
+    packages = {item_id: workshop_package_ids[item_id].lower() for item_id in pending if workshop_package_ids.get(item_id)}
+    packages.update({item_id: package for item_id, package in
+                     remembered_workshop_packages(set(pending) - set(packages)).items()})
+    adopted = set()
+    for item_id in pending:
+        local_id = by_package.pop(packages.get(item_id, ""), None)
+        if local_id is None:
+            continue
+        local_ids.discard(local_id)
+        local_ids.add(item_id)
+        local_package_ids[item_id] = local_package_ids.pop(local_id)
+        local_paths[item_id] = local_paths.pop(local_id)
+        adopted.add(item_id)
+        title = required[item_id].title or item_id
+        progress(f"Using the local copy of {title} ({item_id}) in {local_paths[item_id].name}; it has the same package ID.")
+    return adopted
+
+
 def resolve_workshop_replacements(required, package_ids, ready_ids, always_enabled, disabled,
                                   mod_roots, progress):
     replaced, titles, expected = {}, {}, {}
@@ -515,7 +570,14 @@ def scan_with_required(
     folder_names = set()
     workshop_ids, workshop_package_ids, workshop_paths = scan_mod_folder(workshop_path, preview_metadata=preview_metadata, folder_snapshot=folder_names)
     progress("Scanning RimWorld local Mods folder...")
-    local_ids, local_package_ids, local_paths = scan_mod_folder(local_mods_path, include_custom=True, preview_metadata=preview_metadata, folder_snapshot=folder_names)
+    duplicate_folders: list[tuple[Path, Path]] = []
+    local_ids, local_package_ids, local_paths = scan_mod_folder(local_mods_path, include_custom=True, preview_metadata=preview_metadata, folder_snapshot=folder_names, duplicate_paths=duplicate_folders)
+    local_folders_by_package: dict[str, list[Path]] = {}
+    for local_id, path in local_paths.items():
+        if local_package_ids.get(local_id):
+            local_folders_by_package.setdefault(local_package_ids[local_id].lower(), []).append(path)
+    for kept, extra in duplicate_folders:
+        local_folders_by_package.setdefault(read_package_id(kept).lower(), [kept]).append(extra)
     reused_metadata = _local_metadata_cache_hits - cache_hits_before
     if reused_metadata:
         progress(f"Reused stat-verified metadata for {reused_metadata} unchanged local mod files.")
@@ -538,6 +600,10 @@ def scan_with_required(
         if local_id != steam_id:
             local_ids.discard(local_id)
             local_package_ids.pop(local_id, None)
+    adopted_local_ids = adopt_local_copies(required, steam_ready_ids, workshop_package_ids, local_ids,
+                                           local_package_ids, local_paths, progress)
+    for item_id in adopted_local_ids:
+        mod_sources[item_id] = "local"
     installed_ids = workshop_ids | local_ids
     ready_ids = steam_ready_ids | local_ids
     package_ids = dict(workshop_package_ids)
@@ -604,6 +670,15 @@ def scan_with_required(
             progress(f"Kept installed {required_snapshot[old_id].title or old_id} ({old_id}): its replacement was deleted from Steam.")
     if deleted_entries:
         progress(f"Ignored {len(deleted_entries)} pack entries that Steam reports as deleted: {', '.join(deleted_entries)}.")
+    in_use = {path.resolve() for path in item_paths.values()}
+    duplicate_local_copies: dict[str, tuple[Path, tuple[Path, ...]]] = {}
+    for package, folders in local_folders_by_package.items():
+        if len(folders) < 2:
+            continue
+        kept = next((folder for folder in folders if folder.resolve() in in_use), folders[0])
+        duplicate_local_copies[package] = (kept, tuple(folder for folder in folders if folder != kept))
+        progress(f"Duplicate copies of {package} in the local Mods folder: {', '.join(folder.name for folder in folders)}. "
+                 f"RimWorld can load only one; the launcher uses {kept.name}.")
     required_ids = set(required)
     required_order = list(required)
     broken_ids = broken_steam_subscriptions(workshop_path, installed_ids)
@@ -613,7 +688,9 @@ def scan_with_required(
         installed_ids=installed_ids,
         installed_package_ids=package_ids,
         item_paths=item_paths,
-        local_steamcmd_ids={item_id for item_id in local_ids if item_id.isdigit()},
+        local_steamcmd_ids={item_id for item_id in local_ids if item_id.isdigit()} - adopted_local_ids,
+        adopted_local_ids=adopted_local_ids,
+        duplicate_local_copies=duplicate_local_copies,
         missing_ids=[item_id for item_id in required_order if item_id not in installed_ids and (item_id not in disabled_ids or item_id in always_enabled_ids)],
         unregistered_ids=[item_id for item_id in required_order if item_id in workshop_ids and item_id not in ready_ids and (item_id not in disabled_ids or item_id in always_enabled_ids)],
         extra_ids=sorted(installed_ids - required_ids, key=mod_item_sort_key),

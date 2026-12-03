@@ -45,6 +45,7 @@ from .steamcmd import (
     SetupCancelled,
     UnavailableWorkshopItems,
     download_target_ids,
+    move_duplicate_local_copies,
     reuse_current_workshop_copies,
     run_steamcmd_downloads,
     steamcmd_update_target_ids,
@@ -402,6 +403,30 @@ class TasksMixin:
                 self.progress("Download complete. Rechecking local folders against the same pack snapshot...")
                 return self.scan_paths_with_required(required_snapshot, self.progress)
 
+    def ask_duplicate_cleanup(self, result: ScanResult) -> bool:
+        """From a worker: ask before moving extra local copies of a mod out of the Mods folder."""
+        done = threading.Event()
+        answer = {"move": False}
+        lines = [f"• {kept.name}: also in {', '.join(extra.name for extra in extras)}"
+                 for kept, extras in result.duplicate_local_copies.values()]
+
+        def ask() -> None:
+            try:
+                answer["move"] = messagebox.askyesno(
+                    "Duplicate mod copies",
+                    "These mods are in your local Mods folder more than once, so RimWorld may load the wrong copy "
+                    "or skip one with a duplicate package ID error:\n\n" + "\n".join(lines[:12])
+                    + (f"\n…and {len(lines) - 12} more" if len(lines) > 12 else "")
+                    + "\n\nMove the extra copies to the launcher's backup folder? Nothing is deleted.",
+                    parent=self,
+                )
+            finally:
+                done.set()
+
+        self.after(0, ask)
+        done.wait()
+        return answer["move"]
+
     def ask_missing_mods_action(self, result: ScanResult, item_ids: list[str]) -> str | None:
         """From a worker: ask how to get missing mods. Returns subscribe, download, ignore, or None to cancel."""
         done = threading.Event()
@@ -511,6 +536,10 @@ class TasksMixin:
                     else:
                         launch_without = True
                         self.progress(f"Launching without {len(pending_downloads)} missing mods, as chosen.")
+
+                if result.duplicate_local_copies and self.ask_duplicate_cleanup(result):
+                    move_duplicate_local_copies(result, self.progress)
+                    result = self.scan_paths_with_required(required_snapshot, self.progress)
 
                 if result.missing_ids and not launch_without:
                     self.current_result = result

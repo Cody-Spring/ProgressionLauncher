@@ -44,6 +44,11 @@ class ScanResult:
     # item ID -> (Workshop copy, local copy). mod_sources records the copy in use.
     dual_source_paths: dict[str, tuple[Path, Path]] = field(default_factory=dict)
     mod_sources: dict[str, str] = field(default_factory=dict)
+    # Pack mods found only as a local copy under another folder name (matched by package ID).
+    adopted_local_ids: set[str] = field(default_factory=set)
+    # Package ID -> (copy in use, extra copies): one package in several local Mods folders.
+    # RimWorld can't load two local mods with one package ID, so the extras need moving out.
+    duplicate_local_copies: dict[str, tuple[Path, tuple[Path, ...]]] = field(default_factory=dict)
     # Soft list moves (already folded into always_enabled_ids / disabled_ids): shown
     # differently from pins and disables, and cleared by "Reset to Progression".
     moved_active_ids: set[str] = field(default_factory=set)

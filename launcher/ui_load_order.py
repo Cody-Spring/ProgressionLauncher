@@ -140,7 +140,7 @@ class LoadOrderMixin:
                 else:
                     metadata = result.metadata_for_display(item_id)
                     title = metadata.name if metadata else package_id
-                if item_id in result.local_steamcmd_ids or not item_id.isdigit():
+                if item_id in result.local_steamcmd_ids or item_id in result.adopted_local_ids or not item_id.isdigit():
                     source = "Local"
                 elif item:
                     source = item.collection
@@ -227,7 +227,7 @@ class LoadOrderMixin:
                 state = "Always Disabled"
             else:
                 state = "Disabled"
-            source = "Local" if item_id in result.local_steamcmd_ids or not item_id.isdigit() else "Workshop"
+            source = "Local" if item_id in result.local_steamcmd_ids or item_id in result.adopted_local_ids or not item_id.isdigit() else "Workshop"
             label = extra_mod_label(result, item_id)
             rows.append((state, source, label, item_id))
         # Subscribed mods outside the pack that Steam left empty: listed so you can re-subscribe.
@@ -237,7 +237,7 @@ class LoadOrderMixin:
             rows.append(("Needs re-subscribe", "Workshop", f"{item_id}  {title}", item_id))
         for item_id in result.ready_ids:
             item = result.required[item_id]
-            source = "Local" if item_id in result.local_steamcmd_ids or not item_id.isdigit() else item.collection
+            source = "Local" if item_id in result.local_steamcmd_ids or item_id in result.adopted_local_ids or not item_id.isdigit() else item.collection
             if item_id in result.always_enabled_ids:
                 state = "Always Enabled"
             elif item_id in result.moved_inactive_ids and item_id in result.disabled_ids:
