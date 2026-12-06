@@ -73,7 +73,7 @@ Linux source installs also need Tk (`python3-tk` on Debian/Ubuntu). SteamCMD req
 - activates and sorts using RimWorld-style dependency, `loadAfter`, and `loadBefore` rules
 - launches RimWorld through Steam
 
-`Settings` has four tabs: `General` (update check, PLAY NOW, layout and activity), `File Locations` (game, Workshop, Mods, SteamCMD and ModsConfig.xml paths), `Homebrew Packs`, and `Advanced` (auto-enable after download, auto-update on launch, Exclude Cosmetics and Skip DLC). The launcher's version is at the bottom of `Settings`.
+`Settings` has four tabs: `General` (update check, PLAY NOW, layout and activity), `File Locations` (game, Workshop, Mods, SteamCMD and ModsConfig.xml paths), `Homebrew Packs`, and `Advanced` (auto-enable after download, auto-update on launch, Exclude Cosmetics, Skip DLC, parallel SteamCMD downloads and `Check local mods for updates`). The launcher's version is at the bottom of `Settings`.
 
 The line under PLAY NOW shows the pack status, for example `Progression pack fully installed!` or `3 mods from the Progression pack are missing, 2 are inactive, and 5 additional mods are Active.` Missing mods are not installed; inactive ones are installed but turned off. Hover it for the full breakdown. When Progression mods are missing, PLAY NOW asks whether to subscribe on Steam, download a local copy with SteamCMD, or launch anyway. Tick `Don't ask again` to keep that choice, and change it later under `Settings` > `General` > `When mods are missing`.
 
@@ -146,6 +146,8 @@ Typical RimWorld `ModsConfig.xml` path:
 - `Load list from save`, `Sort` and `Save` (under the lists): load a save's mod list, sort the Active list again, or write `ModsConfig.xml` without launching.
 - Right-click a mod for Make active / Make inactive, Disable or Pin to always include, Subscribe / Unsubscribe and Delete, Re-subscribe on Steam, Open in Steam and Open mod folder.
 - `Install SteamCMD` and `Auto Detect Paths` (in `Settings` > `File Locations`).
+- `Stop downloads` (top right, only while SteamCMD downloads): stops them; mods already downloaded are kept.
+- `Check local mods for updates` (in `Settings` > `Advanced`): compares your local Mods folder with the Workshop and downloads newer versions.
 
 ## SteamCMD Note
 
@@ -159,6 +161,16 @@ SteamCMD mode is supported by making SteamCMD download directly into RimWorld's 
 to RimWorld's local `Mods` folder. If that SteamCMD content folder already contains old downloads, Progression Launcher moves numeric mod folders into local `Mods` and backs up any remaining folder before creating the redirect.
 
 Steam-subscribed Workshop mods are left to Steam's own update system.
+
+### Parallel downloads
+
+SteamCMD downloads one mod at a time, and for most mods Steam's per-mod overhead takes longer than the download itself. `Settings` > `Advanced` > `Parallel SteamCMD downloads` (default 4, up to 8) runs that many SteamCMD processes side by side, each taking the next batch of mods from one shared queue. The first is your configured SteamCMD. Each of the others is a separate SteamCMD install the launcher sets up once from Valve, in the launcher's data folder (`SteamCMD-workers`, about 160 MB each), so the processes never share SteamCMD's login, self-update or download records. Every copy downloads into the same local `Mods` folder through its own junction or symlink. Set it to 1 to download one mod at a time as before.
+
+`Stop downloads` appears beside `Look for Progression updates` while SteamCMD runs. It starts no new SteamCMD and stops the running ones, waiting first for a mod that is being saved into `Mods`, so no mod is left half-replaced. Closing the launcher during downloads offers the same stop.
+
+### Updating local mods
+
+Steam doesn't update mods SteamCMD put in your local `Mods` folder. `Settings` > `Advanced` > `Check local mods for updates` compares each one with its Workshop page and offers to download the newer versions. A mod SteamCMD downloaded is compared using SteamCMD's download record, read from your SteamCMD and the parallel-download copies. A mod with no record (copied in some other way) counts as outdated only when all its files are older than its last Workshop update. If its files are newer, it is reported but left alone. `Auto-update on launch` runs a similar check every time you press `PLAY NOW`.
 
 SteamCMD is normally detected from the configured `STEAMCMD` environment variable, the system `PATH`, the launcher folder, the launcher's app-data installation, and common standalone locations. On Windows it also checks Scoop and Chocolatey locations; on macOS it checks common Homebrew paths. Manually selected paths are stored as fully resolved absolute paths.
 

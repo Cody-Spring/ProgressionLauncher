@@ -79,6 +79,11 @@ with tempfile.TemporaryDirectory() as temp:
     missing = scan(unknown_snapshot)
     class Harness:
         download_with_unavailable_review = app.ProgressorApp.download_with_unavailable_review
+        stoppable_downloads = app.ProgressorApp.stoppable_downloads
+        steamcmd_stop = None
+        close_after_downloads = False
+        def show_stop_downloads(self): pass
+        def hide_stop_downloads(self): pass
         def __init__(self, approve):
             self.approve = approve
             self.reviews = []
