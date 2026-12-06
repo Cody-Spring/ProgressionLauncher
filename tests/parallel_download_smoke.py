@@ -46,16 +46,33 @@ class FakeSteamCMD:
             world['runs'].append((self.executable, list(self.items)))
         self.stdout = self.lines()
 
+    def log(self, message):
+        """Steam's workshop_log.txt for this SteamCMD install, as the real one writes it."""
+        logs = Path(self.executable).parent / 'logs'
+        logs.mkdir(parents=True, exist_ok=True)
+        with (logs / 'workshop_log.txt').open('a', encoding='utf-8') as handle:
+            handle.write(f'[2026-01-01 00:00:00] [AppID 294100] {message}\n')
+
     def lines(self):
         try:
             yield "Logging in user 'anonymous' to Steam Public...OK\n"
+            done = set()
             for item in self.items:
-                if self.killed.wait(self.world['seconds_per_mod']):
+                if item in done:  # A repeated request joins the finished download and returns at once.
+                    yield f'Success. Downloaded item {item} to "x" (10 bytes)\n'
+                    continue
+                behaviour = self.world['behaviour'].get(item, {})
+                self.log(f'Starting Workshop download job (requested item {item} )')
+                for line in behaviour.get('log_while', ()):
+                    self.log(line)
+                if self.killed.wait(behaviour.get('seconds', self.world['seconds_per_mod'])):
                     return
                 about = self.world['mods'] / item / 'About'
                 about.mkdir(parents=True, exist_ok=True)
                 (about / 'About.xml').write_text(f'<ModMetaData><packageId>test.{item}</packageId></ModMetaData>')
-                yield f'Success. Downloaded item {item} to "x" (10 bytes)\n'
+                self.log(f'Download item {item} result : OK')
+                done.add(item)
+                yield behaviour.get('console', f'Success. Downloaded item {item} to "x" (10 bytes)\n')
         finally:
             with self.lock:
                 self.world['active'] -= 1
@@ -76,12 +93,13 @@ class FakeSteamCMD:
         self.killed.set()
 
 
-def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_message=None, seconds_per_mod=0.05):
+def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_message=None, seconds_per_mod=0.05,
+                 sizes=None, behaviour=None):
     mods = root / 'Mods'
     mods.mkdir(parents=True, exist_ok=True)
     executables = [root / f'w{number}' / 'steamcmd.exe' for number in range(1, workers + 1)]
     world = {'mods': mods, 'broken': {str(executables[index - 1]) for index in broken}, 'active': 0, 'peak': 0,
-             'runs': [], 'kills': 0, 'seconds_per_mod': seconds_per_mod}
+             'runs': [], 'kills': 0, 'seconds_per_mod': seconds_per_mod, 'behaviour': behaviour or {}}
     result = app.ScanResult.__new__(app.ScanResult)
     result.required = {item: app.WorkshopItem('Core', item, f'Mod {item}') for item in targets}
     result.local_mods_path = mods
@@ -100,7 +118,7 @@ def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_mes
         error = None
         try:
             app.run_steamcmd_downloads(result, progress, targets=list(targets), workers=workers, stop=stop,
-                                       checked_update_times={item: 1 for item in targets})
+                                       checked_update_times={item: 1 for item in targets}, sizes=sizes)
         except app.DownloadsStopped as exc:
             error = exc
     return world, messages, prepare, error
@@ -153,6 +171,55 @@ with tempfile.TemporaryDirectory() as folder:
     assert world['kills'] >= 1 and world['active'] == 0
     finished = sum((root / 'stop' / 'Mods' / item / 'About' / 'About.xml').is_file() for item in targets)
     assert finished < len(targets) and f'{finished} of 60' in str(error), (finished, str(error))
+
+    # A 5 GB mod among small ones starts first, on a SteamCMD of its own, and is asked for enough times
+    # that SteamCMD keeps waiting for it instead of cancelling it at "quit".
+    big, small = '50000000', [str(50_000_001 + number) for number in range(20)]
+    sizes = {big: 5_117_984_255, **{item: 2_000_000 for item in small}}
+    assert app.item_requests(sizes[big]) == 10
+    assert app.item_requests(2_000_000) == 1 and app.item_requests(10 ** 12) == app.MAX_ITEM_REQUESTS
+    world, messages, _prepare, error = download_run(root / 'big', [*small, big], sizes=sizes, seconds_per_mod=0.1)
+    assert error is None
+    assert world['runs'][0][1] == [big] * 10, 'The biggest mod goes first, alone, asked for enough times'
+    assert all(big not in items for _exe, items in world['runs'][1:]), 'No small mod waits behind it'
+    assert {item for _exe, items in world['runs'] for item in items} == {big, *small}
+
+    # SteamCMD's console gave up waiting ("Timeout") but Steam's log says the download finished: not a
+    # failure, so nothing is downloaded again. The status names the download Steam is running, not
+    # the mod the script moved on to.
+    slow, after = '60000000', '60000001'
+    behaviour = {slow: {'seconds': 2.5, 'console': f'Downloading item {slow} ...ERROR! Timeout downloading item {slow}\n',
+                        'log_while': [f'Download item {after} requested by app']}}
+    world, messages, _prepare, error = download_run(root / 'timeout', [slow, after], workers=1, behaviour=behaviour)
+    assert error is None and len(world['runs']) == 1, ('No retry after a timeout Steam finished', world['runs'])
+    assert any('Steam finished every requested mod' in message for message in messages)
+    status = [message for message in messages if 'on this mod' in message]
+    assert any(f'Mod {slow} ({slow}),' in message for message in status), status
+    assert not any(f'Mod {after} ({after}),' in message for message in status), status
+
+    # Each mod goes to the SteamCMD with a part-finished download of it (it resumes), else the newest
+    # record (it fetches only the changes).
+    exes = [root / 'owners' / f'w{number}' / 'steamcmd.exe' for number in (1, 2, 3)]
+    manifest(app.steamcmd_acf_path(exes[0].parent), {'7001': 100, '7002': 100, '7003': 300})
+    manifest(app.steamcmd_acf_path(exes[1].parent), {'7002': 200})
+    (exes[2].parent / 'steamapps' / 'workshop' / 'downloads' / '294100' / '7003').mkdir(parents=True)
+    assert app.steamcmd_item_owners(exes, ['7001', '7002', '7003', '7004']) == {
+        '7001': exes[0], '7002': exes[1], '7003': exes[2]}
+
+    # In a run: a large mod waits for its owner; idle SteamCMDs help the busiest one with its small mods.
+    base = root / 'affinity'
+    big, small = '80000000', [str(80_000_001 + number) for number in range(30)]
+    manifest(app.steamcmd_acf_path(base / 'w1'), {item: 1 for item in small})
+    (base / 'w3' / 'steamapps' / 'workshop' / 'downloads' / '294100' / big).mkdir(parents=True)
+    world, _messages, _prepare, error = download_run(base, [*small, big], seconds_per_mod=0.2,
+                                                     sizes={big: 2_000_000_000, **{item: 1_000 for item in small}})
+    assert error is None
+    by_copy: dict = {}
+    for exe, items in world['runs']:
+        by_copy.setdefault(Path(exe).parent.name, set()).update(items)
+    assert big in by_copy['w3'] and all(big not in items for name, items in by_copy.items() if name != 'w3'), by_copy
+    assert by_copy.get('w2', set()) & set(small), ('An idle SteamCMD helps with small mods', by_copy)
+    assert set().union(*by_copy.values()) == {big, *small}
 
     # Stopping never interrupts a commit into the Mods folder, and gives up waiting eventually.
     log = root / 'content_log.txt'
@@ -221,7 +288,7 @@ with tempfile.TemporaryDirectory() as folder:
     mod_files('104', 300, nested=True)  # The newest file sits deeper in the mod.
     (local / '107').mkdir()  # No files at all.
 
-    def remote(item_ids, progress, progress_count=None, unavailable_out=None):
+    def remote(item_ids, progress, progress_count=None, unavailable_out=None, **_kwargs):
         unavailable_out.add('106')
         return {item: 200 for item in item_ids if item not in {'105', '106'}}
 
@@ -251,5 +318,6 @@ with tempfile.TemporaryDirectory() as folder:
         settings.write_text('{}')
         assert app.load_settings()['steamcmd_workers'] == app.DEFAULT_STEAMCMD_WORKERS
 
-print('Parallel downloads, takeover from a broken copy, Stop downloads, commit-safe stop, merged records, '
-      'safe relinking, local update check and worker setting passed')
+print('Parallel downloads, biggest-first and large mods alone, timeouts Steam finished, the running download '
+      'named, mods routed to the SteamCMD that knows them, takeover from a broken copy, Stop downloads, '
+      'commit-safe stop, merged records, safe relinking, local update check and worker setting passed')

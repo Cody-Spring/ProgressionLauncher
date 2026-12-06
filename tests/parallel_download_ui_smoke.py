@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as temp:
                 ui.close_after_downloads = ui.app_closing = False
 
                 # Check local mods for updates: lists the outdated mod and downloads only that one.
-                def remote(item_ids, progress, progress_count=None, unavailable_out=None):
+                def remote(item_ids, progress, progress_count=None, unavailable_out=None, **_kwargs):
                     return {item_id: 1_500_000_000 for item_id in item_ids}
 
                 downloads, questions = [], []

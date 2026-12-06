@@ -287,7 +287,7 @@ def steamcmd_log_updates(positions: dict[Path, int], limit: int | None = 8) -> l
                 positions[path] = handle.tell()
             for line in data.decode("utf-8", errors="replace").splitlines():
                 if any(word in line.lower() for word in (
-                    "download item", "downloaded", "downloading", "validation",
+                    "download item", "downloaded", "downloading", "validation", "download job",
                     "download rate", "download complete", "failed", "timeout",
                 )):
                     messages.append(line)
@@ -415,6 +415,46 @@ def prepare_steamcmd_workers(steamcmd: Path, count: int, local_mods_path: Path, 
     return executables
 
 
+# SteamCMD waits about 5 minutes for each workshop_download_item, then prints "ERROR! Timeout
+# downloading item", goes on with the script while that download continues, and cancels it at "quit".
+# A large mod is therefore asked for several times in a row: each request joins the running download
+# and waits again, enough to cover a slow connection (2 MB/s), and returns at once when it's done.
+STEAMCMD_ITEM_WAIT_SECONDS = 300
+SLOW_DOWNLOAD_BYTES_PER_SECOND = 2_000_000
+LARGE_MOD_BYTES = STEAMCMD_ITEM_WAIT_SECONDS * SLOW_DOWNLOAD_BYTES_PER_SECOND
+MAX_ITEM_REQUESTS = 20
+
+
+def item_requests(size: int) -> int:
+    """How many workshop_download_item commands keep SteamCMD waiting for one mod of this many bytes."""
+    if size <= LARGE_MOD_BYTES:
+        return 1
+    return min(MAX_ITEM_REQUESTS, 1 + math.ceil(size / LARGE_MOD_BYTES))
+
+
+def steamcmd_item_owners(executables: list[Path], item_ids) -> dict[str, Path]:
+    """The SteamCMD install that should download each mod: the one holding a part-finished download of
+    it (it resumes rather than starting over), else the one with the newest download record (it fetches
+    only what changed). Another install doesn't know the mod and would download all of it again."""
+    wanted = set(item_ids)
+    owners: dict[str, Path] = {}
+    newest: dict[str, int] = {}
+    for executable in executables:
+        for item_id, updated in parse_workshop_update_times(steamcmd_acf_path(executable.parent)).items():
+            if item_id in wanted and updated > newest.get(item_id, -1):
+                newest[item_id], owners[item_id] = updated, executable
+    for executable in executables:
+        try:
+            with os.scandir(executable.parent / "steamapps" / "workshop" / "downloads" / APP_ID) as entries:
+                staged = [entry.name for entry in entries if entry.is_dir()]
+        except OSError:
+            continue
+        for item_id in staged:
+            if item_id in wanted:
+                owners[item_id] = executable
+    return owners
+
+
 PARALLEL_BATCH_MIN = 5
 PARALLEL_BATCH_MAX = 50
 
@@ -479,24 +519,27 @@ def run_steamcmd_downloads(
     progress_count=None,
     *,
     checked_update_times: dict[str, int] | None = None,
+    sizes: dict[str, int] | None = None,
     workers: int | None = None,
     stop: threading.Event | None = None,
 ) -> Path:
     """Download or update mods with SteamCMD into the Local Mods folder.
 
     With more than one worker (default: Settings > Advanced), several SteamCMD installs take batches
-    from one queue and download side by side. Setting `stop` ends the run early: no SteamCMD starts
-    after that, running ones stop outside a file commit, and DownloadsStopped is raised."""
+    from one queue and download side by side, biggest mods first. Setting `stop` ends the run early:
+    no SteamCMD starts after that, running ones stop outside a file commit, and DownloadsStopped is
+    raised. `sizes` (bytes per mod) can come with checked_update_times; other sizes are looked up."""
     targets = targets or download_target_ids(result)
     if not targets:
         raise RuntimeError("There are no SteamCMD mods to download or validate.")
 
     targets = list(dict.fromkeys(targets))
     unavailable: set[str] = set()
+    item_sizes: dict[str, int] = dict(sizes or {})
     checked_ids = checked_update_times or {}
     unchecked = [item_id for item_id in targets if item_id not in checked_ids]
     if unchecked:
-        fetch_remote_update_times(unchecked, progress, unavailable_out=unavailable)
+        fetch_remote_update_times(unchecked, progress, unavailable_out=unavailable, sizes_out=item_sizes)
     if unavailable:
         raise UnavailableWorkshopItems(result, [item for item in targets if item in unavailable])
     steamcmd = find_or_install_steamcmd(progress)
@@ -504,6 +547,7 @@ def run_steamcmd_downloads(
     total = len(targets)
     completed_ids: set[str] = set()
     failed_item_ids: set[str] = set()
+    confirmed_ok: set[str] = set()  # Steam's log said "result : OK", whatever SteamCMD's console said.
     state_lock = threading.RLock()  # Parallel SteamCMD processes report from their own threads.
 
     def report_count() -> None:
@@ -541,10 +585,9 @@ def run_steamcmd_downloads(
         root = executable.parent
         script_lines = ["@ShutdownOnFailedCommand 0", "@NoPromptForPassword 1", "login anonymous"]
         validate_suffix = " validate" if retry else ""
-        script_lines.extend(
-            f"workshop_download_item {APP_ID} {item_id}{validate_suffix}"
-            for item_id in batch
-        )
+        for item_id in batch:
+            command = f"workshop_download_item {APP_ID} {item_id}{validate_suffix}"
+            script_lines.extend([command] * item_requests(item_sizes.get(item_id, 0)))
         script_lines.append("quit")
         with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt", encoding="utf-8") as handle:
             handle.write("\n".join(script_lines))
@@ -577,6 +620,26 @@ def run_steamcmd_downloads(
             current_item = ""
             last_report = ""
             stopping = False
+
+            def follow_steam_log(now: float) -> list[str]:
+                """Steam's own log says which mod it is downloading and when each finished, even while
+                SteamCMD's console is buffered. A mod's "requested" line only means the script moved on
+                to it (after a timeout the previous download is still running), so the job start counts."""
+                nonlocal current_item, current_started
+                updates = steamcmd_log_updates(log_positions, limit=None)
+                for update in updates:
+                    job = re.search(r"Starting Workshop download job \(requested item\s+(\d+)", update, re.IGNORECASE)
+                    if job and job.group(1) in batch and job.group(1) != current_item:
+                        current_item, current_started = job.group(1), now
+                    finished = re.search(r"Download item\s+(\d+)\s+result\s*:\s*OK\b", update, re.IGNORECASE)
+                    if finished and finished.group(1) in batch:
+                        with state_lock:
+                            confirmed_ok.add(finished.group(1))
+                        mark_completed(finished.group(1))
+                        if finished.group(1) == current_item:
+                            current_item = ""
+                return updates
+
             for line in steamcmd_output_events(process):
                 now = time.monotonic()
                 if stop.is_set() and not stopping:
@@ -586,18 +649,7 @@ def run_steamcmd_downloads(
                 if line is None:
                     if stopping:
                         continue
-                    updates = steamcmd_log_updates(log_positions, limit=None)
-                    for update in updates:
-                        requested = re.search(r"Download item\s+(\d+)\s+requested", update, re.IGNORECASE)
-                        if requested and requested.group(1) in batch and requested.group(1) != current_item:
-                            current_item = requested.group(1)
-                            current_started = now
-                        # Steam's own log says when each mod finished, even while SteamCMD's console is buffered.
-                        finished = re.search(r"Download item\s+(\d+)\s+result\s*:\s*OK\b", update, re.IGNORECASE)
-                        if finished and finished.group(1) in batch:
-                            mark_completed(finished.group(1))
-                            if finished.group(1) == current_item:
-                                current_item = ""
+                    updates = follow_steam_log(now)
                     for update in updates[-8:]:
                         progress(f"SteamCMD: {label}{update}")
                         last_report = update
@@ -624,13 +676,13 @@ def run_steamcmd_downloads(
                 failure_markers = ("ERROR!", "FAILED", "FAILURE", "NO CONNECTION", "TIMED OUT", "TIMEOUT")
                 line_failed = any(marker in upper_line for marker in failure_markers)
                 progress(f"SteamCMD: {label}{line}")
+                # The console's "Downloading item" is the command being issued; Steam's log
+                # (follow_steam_log) says which download is actually running.
                 downloading = re.search(r"Downloading item\s+(\d+)", line, re.IGNORECASE)
                 if downloading and downloading.group(1) in batch:
-                    current_item = downloading.group(1)
-                    current_started = now
-                    item = result.required.get(current_item)
-                    name = item.title if item and item.title else current_item
-                    progress(f"SteamCMD: {label}Downloading {name} ({current_item}) — "
+                    item = result.required.get(downloading.group(1))
+                    name = item.title if item and item.title else downloading.group(1)
+                    progress(f"SteamCMD: {label}Downloading {name} ({downloading.group(1)}) — "
                              f"{len(completed_ids)}/{total} complete.")
                 if line_failed:
                     detected_error = True
@@ -646,6 +698,7 @@ def run_steamcmd_downloads(
                     if match.group(1) == current_item:
                         current_item = ""
             return_code = process.wait()
+            follow_steam_log(time.monotonic())  # Mods that finished after the last look.
             if stopping:
                 return detected_error  # Killed on purpose; what finished was counted as it finished.
             if return_code != 0:
@@ -662,17 +715,49 @@ def run_steamcmd_downloads(
                 pass
         return detected_error
 
+    def biggest_first(item_ids) -> list[str]:
+        return sorted(item_ids, key=lambda item_id: -item_sizes.get(item_id, 0))  # Stable: pack order among equals.
+
     def execute_parallel(item_ids: list[str], retry: bool, action: str) -> bool:
-        """Each SteamCMD takes the next batch from one queue whenever it finishes its last."""
-        waiting = collections.deque(item_ids)
+        """Each SteamCMD takes its next batch whenever it finishes its last. A mod that one SteamCMD has
+        a part-finished download or a record of waits for that one; the rest share a queue. Biggest
+        mods go first, so a long download runs beside the others instead of holding up the end, and a
+        large mod gets a SteamCMD to itself so no small mods queue behind it."""
+        owners = steamcmd_item_owners(executables, item_ids)
+        own = {executable: collections.deque(biggest_first(item for item in item_ids if owners.get(item) == executable))
+               for executable in executables}
+        shared = collections.deque(biggest_first(item for item in item_ids if owners.get(item) not in own))
         queue_lock = threading.Lock()
         outcome: dict = {"error": False, "exception": None, "running": len(executables), "broken": set()}
 
-        def take() -> list[str]:
+        def waiting_count() -> int:
+            return len(shared) + sum(len(queue_) for queue_ in own.values())
+
+        def next_batch(executable: Path) -> list[str]:
+            """With queue_lock held."""
+            size = parallel_batch_size(waiting_count(), outcome["running"])
+            source = own[executable] or shared
+            if source:
+                if item_sizes.get(source[0], 0) > LARGE_MOD_BYTES:
+                    return [source.popleft()]
+                batch = []
+                while source and len(batch) < size and item_sizes.get(source[0], 0) <= LARGE_MOD_BYTES:
+                    batch.append(source.popleft())
+                return batch
+            # Nothing of its own left: help the busiest SteamCMD with its small mods (cheap to fetch in
+            # full). Its large ones stay with it, since it resumes them or fetches only what changed.
+            donor = max(own.values(), key=len)
+            batch = []
+            while donor and len(batch) < size and item_sizes.get(donor[-1], 0) <= LARGE_MOD_BYTES:
+                batch.append(donor.pop())
+            return batch
+
+        def take(executable: Path) -> list[str]:
             with queue_lock:
-                if waiting and not stop.is_set() and outcome["exception"] is None:
-                    size = parallel_batch_size(len(waiting), outcome["running"])
-                    return [waiting.popleft() for _ in range(min(size, len(waiting)))]
+                if not stop.is_set() and outcome["exception"] is None:
+                    batch = next_batch(executable)
+                    if batch:
+                        return batch
                 outcome["running"] -= 1  # In the same lock as the check, so mods handed back are never stranded.
                 return []
 
@@ -682,10 +767,12 @@ def run_steamcmd_downloads(
             if stop.wait((number - 1) * 2.0):
                 with queue_lock:
                     outcome["running"] -= 1
+                    shared.extend(own[executable])  # Never started: its mods go to the others.
+                    own[executable].clear()
                 return
-            while batch := take():
+            while batch := take(executable):
                 with queue_lock:
-                    left = len(waiting)
+                    left = waiting_count()
                 progress(f"SteamCMD: {label}{action} {len(batch)} mods ({left} more waiting)...")
                 try:
                     failed = run_batch(executable, label, batch, retry)
@@ -695,7 +782,10 @@ def run_steamcmd_downloads(
                         outcome["running"] -= 1
                         outcome["broken"].add(executable)
                         if outcome["running"] > 0:
-                            waiting.extendleft(reversed(batch))  # The others take over these mods.
+                            handed_back = biggest_first([*batch, *own[executable], *shared])
+                            own[executable].clear()
+                            shared.clear()
+                            shared.extend(handed_back)  # The others take over these mods.
                         else:
                             outcome["exception"] = exc
                     progress(f"SteamCMD {label}couldn't run ({exc}).")
@@ -749,10 +839,12 @@ def run_steamcmd_downloads(
         raise UnavailableWorkshopItems(result, [item for item in targets if item in unavailable])
     if error_detected:
         loadable = loadable_ids(targets)
+        # A console error such as "Timeout downloading item" isn't a failure when Steam's log later
+        # said the download finished: SteamCMD stops waiting for a long download, not the download.
         retry_ids = [
             item_id
             for item_id in targets
-            if item_id in failed_item_ids or item_id not in loadable
+            if (item_id in failed_item_ids and item_id not in confirmed_ok) or item_id not in loadable
         ]
         if retry_ids:
             progress(
@@ -771,7 +863,8 @@ def run_steamcmd_downloads(
                     f"{preview}{suffix}. Check the connection and click Download Local Copy by Missing Mods again."
                 )
         else:
-            progress("SteamCMD reported an error, but all requested mods passed the presence check.")
+            progress("SteamCMD reported an error, but Steam finished every requested mod "
+                     "(a timeout on a long download is SteamCMD giving up waiting, not the download failing).")
 
     return downloaded_root
 
@@ -817,6 +910,7 @@ class LocalUpdateCheck:
     unknown: list[str] = field(default_factory=list)      # Steam gave no update time.
     unavailable: list[str] = field(default_factory=list)  # Removed, hidden or private on the Workshop.
     remote_times: dict[str, int] = field(default_factory=dict)
+    sizes: dict[str, int] = field(default_factory=dict)  # Download size in bytes.
 
 
 def check_local_mod_updates(item_ids: list[str], local_mods_path: Path, local_times: dict[str, int],
@@ -826,8 +920,9 @@ def check_local_mod_updates(item_ids: list[str], local_mods_path: Path, local_ti
     write each file as they download it, so files all older than the mod's last Workshop update
     predate that update. Newer files can't prove they hold it, so those are reported, not downloaded."""
     unavailable: set[str] = set()
-    remote = fetch_remote_update_times(item_ids, progress, progress_count, unavailable_out=unavailable)
-    check = LocalUpdateCheck(remote_times=remote)
+    sizes: dict[str, int] = {}
+    remote = fetch_remote_update_times(item_ids, progress, progress_count, unavailable_out=unavailable, sizes_out=sizes)
+    check = LocalUpdateCheck(remote_times=remote, sizes=sizes)
     for item_id in item_ids:
         remote_time = remote.get(item_id)
         if item_id in unavailable:

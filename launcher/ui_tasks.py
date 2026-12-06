@@ -314,11 +314,13 @@ class TasksMixin:
             "Steam manages subscribed Workshop mods."
         )
         unavailable_ids: set[str] = set()
+        sizes: dict[str, int] = {}
         remote_times = fetch_remote_update_times(
             local_targets,
             self.progress,
             progress_count=self.update_busy_check_progress,
             unavailable_out=unavailable_ids,
+            sizes_out=sizes,
         )
         resolved_steamcmd = find_or_install_steamcmd(self.progress)
         self.after(0, lambda: self.steamcmd_path.set(str(resolved_steamcmd)))
@@ -344,7 +346,8 @@ class TasksMixin:
             pending_downloads = download_target_ids(result)
             unchecked = [item_id for item_id in pending_downloads if item_id not in remote_times and item_id not in unavailable_ids]
             if unchecked:
-                remote_times.update(fetch_remote_update_times(unchecked, self.progress, unavailable_out=unavailable_ids))
+                remote_times.update(fetch_remote_update_times(unchecked, self.progress, unavailable_out=unavailable_ids,
+                                                              sizes_out=sizes))
             targets = local_outdated
             if pending_downloads and all(item_id in remote_times for item_id in pending_downloads):
                 targets = list(dict.fromkeys([*local_outdated, *pending_downloads]))
@@ -357,6 +360,7 @@ class TasksMixin:
                         targets=targets,
                         progress_count=self.update_busy_download_progress,
                         checked_update_times=remote_times,
+                        sizes=sizes,
                         stop=stop,
                     )
             except UnavailableWorkshopItems as exc:
@@ -496,7 +500,7 @@ class TasksMixin:
                 with self.stoppable_downloads() as stop:
                     run_steamcmd_downloads(result, self.progress, targets=check.outdated,
                                            progress_count=self.update_busy_download_progress,
-                                           checked_update_times=check.remote_times, stop=stop)
+                                           checked_update_times=check.remote_times, sizes=check.sizes, stop=stop)
                 self.progress(f"Updated {len(check.outdated)} local mod(s) with SteamCMD.")
                 snapshot = dict(load_collection_cache())
                 snapshot.update(result.required)
