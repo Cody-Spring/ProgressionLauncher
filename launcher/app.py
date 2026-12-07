@@ -24,7 +24,7 @@ from .system import (
     asset_path,
     release_single_instance,
     show_single_instance_warning,
-    use_mac_system_certificates,
+    use_system_certificates,
 )
 from .models import ModRow, ScanResult, SortResult, WorkshopItem
 from .steam_paths import (
@@ -436,7 +436,7 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
 
 
 def main() -> int:
-    use_mac_system_certificates()
+    use_system_certificates()
     if len(sys.argv) > 1 and sys.argv[1] == STEAM_UGC_ARG:
         return run_steam_ugc_helper(sys.argv[2:])
     update_marker = os.environ.pop(UPDATE_READY_ENV, "")

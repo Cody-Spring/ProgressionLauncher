@@ -31,24 +31,36 @@ def executable_dir() -> Path:
     return REPO_ROOT
 
 
-# macOS's own list of trusted certificate authorities, kept current by OS updates.
-MAC_SYSTEM_CA_FILE = "/etc/ssl/cert.pem"
+# Where macOS and the common Linux distributions keep their list of trusted certificate
+# authorities, kept current by OS updates. The first one that exists is used.
+SYSTEM_CA_FILES = (
+    "/etc/ssl/cert.pem",  # macOS, Alpine, Arch
+    "/etc/ssl/certs/ca-certificates.crt",  # Debian, Ubuntu, Arch, SteamOS, Gentoo
+    "/etc/pki/tls/certs/ca-bundle.crt",  # Fedora, RHEL, CentOS
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  # Fedora, RHEL
+    "/etc/ssl/ca-bundle.pem",  # openSUSE
+)
 
 
-def use_mac_system_certificates() -> None:
-    """Make HTTPS work on Macs where Python has no certificate list of its own.
+def use_system_certificates() -> None:
+    """Make HTTPS work where the bundled OpenSSL can't find a certificate list.
 
-    python.org's Python, and apps built with it, look for trusted certificates inside the
-    Python framework folder. That folder is empty unless "Install Certificates.command" was
-    run, and doesn't exist on other Macs, so every Steam and GitHub request fails with
-    CERTIFICATE_VERIFY_FAILED. Point OpenSSL at macOS's list instead.
+    python.org's Python on macOS, and apps built with it, look for trusted certificates inside
+    the Python framework folder, which is empty unless "Install Certificates.command" was run.
+    The Linux build bundles the build machine's (Ubuntu's) OpenSSL, which looks only in
+    /usr/lib/ssl, a folder that Fedora, Arch, SteamOS and openSUSE don't have. Either way every
+    Steam and GitHub request fails with CERTIFICATE_VERIFY_FAILED, so point OpenSSL at the
+    system's own list instead.
     """
-    if sys.platform != "darwin" or "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
+    if sys.platform not in ("darwin", "linux") or "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
         return
     defaults = ssl.get_default_verify_paths()
-    if defaults.cafile or defaults.capath or not os.path.isfile(MAC_SYSTEM_CA_FILE):
+    if defaults.cafile or defaults.capath:
         return
-    os.environ["SSL_CERT_FILE"] = MAC_SYSTEM_CA_FILE
+    for ca_file in SYSTEM_CA_FILES:
+        if os.path.isfile(ca_file):
+            os.environ["SSL_CERT_FILE"] = ca_file
+            return
 
 
 ROSETTA_INSTALL_COMMAND = "softwareupdate --install-rosetta --agree-to-license"

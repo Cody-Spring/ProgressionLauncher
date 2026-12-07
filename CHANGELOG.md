@@ -2,6 +2,7 @@
 
 ## Changes from Original
 
+- Fix "Couldn't reach Steam" on first launch with the Linux build on Fedora, Arch, SteamOS, openSUSE and other non-Ubuntu distributions. The build couldn't find the system's list of trusted certificates, so every Steam and GitHub request failed. It now uses the distribution's own list, like the Mac build does.
 - Launcher updates now come from this version's own GitHub releases (Cody-Spring/ProgressionLauncher) instead of the original's. Mac updates come from the same release as Windows, using the macOS zip attached beside the exe, so there's no separate macOS test release. Mac test releases are still read.
 - Fix a freshly subscribed mod sometimes staying under Missing as "not subscribed". Right after a subscribe, Steam can fetch a subscription list from its servers that hasn't caught up yet and quietly drop the mod again, sometimes after it already downloaded. The launcher now notices this, shows a countdown on the mod's row and subscribes again after 10 seconds (asking Steam to download it straight away), then after 30 and 60 seconds if Steam drops it again. If Steam still won't keep it, it says to wait a minute and subscribe again, or restart Steam.
 - Show and load your DLC before RimWorld has ever been started on the computer. Until RimWorld writes its first ModsConfig.xml, the launcher now counts the expansions installed in RimWorld's Data folder as active, like RimWorld does. Before, it listed only RimWorld, and Save or PLAY NOW could start the game with every DLC turned off.

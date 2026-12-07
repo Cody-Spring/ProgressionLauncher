@@ -1,6 +1,6 @@
 """Progression Launcher entry point (PyInstaller builds this file).
 
-The code lives in the launcher/ package; CLAUDE.md says which module owns what.
+The code lives in the launcher/ package; launcher/CLAUDE.md says which module owns what.
 This module also re-exports every launcher name, so `progressor.X` keeps working.
 Setting `progressor.X = value` (or unittest.mock.patch.object(progressor, "X", ...))
 updates X in every launcher module that uses it, so tests can patch one place.
