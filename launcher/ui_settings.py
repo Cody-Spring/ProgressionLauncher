@@ -12,7 +12,14 @@ import zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .config import APP_VERSION, COLLECTIONS, DLC_PACKAGES, WORKSHOP_URL
+from .config import (
+    APP_VERSION,
+    COLLECTIONS,
+    DEFAULT_STEAMCMD_WORKERS,
+    DLC_PACKAGES,
+    MAX_STEAMCMD_WORKERS,
+    WORKSHOP_URL,
+)
 from .steam_paths import (
     default_mods_config_path,
     default_rimworld_mods_path,
@@ -424,6 +431,17 @@ class SettingsMixin:
 
         self.run_busy_worker("Downloading missing mods...", worker)
 
+    def steamcmd_worker_setting(self) -> int:
+        """The Parallel downloads box as a number from 1 to MAX_STEAMCMD_WORKERS (typing can leave anything there)."""
+        try:
+            value = int(self.steamcmd_workers.get())
+        except (tk.TclError, ValueError):
+            value = DEFAULT_STEAMCMD_WORKERS
+        value = min(max(value, 1), MAX_STEAMCMD_WORKERS)
+        if self.steamcmd_workers.get() != value:
+            self.steamcmd_workers.set(value)
+        return value
+
     def save_configured_paths(self) -> None:
         steamcmd_text = self.steamcmd_path.get().strip()
         resolved_steamcmd = resolved_executable_path(steamcmd_text)
@@ -441,6 +459,7 @@ class SettingsMixin:
                 "exclude_cosmetics": self.exclude_cosmetics.get(),
                 "excluded_dlcs": sorted(self.selected_excluded_dlcs()),
                 "auto_update_on_launch": self.auto_update_on_launch.get(),
+                "steamcmd_workers": self.steamcmd_worker_setting(),
                 "check_pack_on_launch": self.check_pack_on_launch.get(),
                 "details_side": self.details_side.get(),
                 "details_panel": self.details_panel.get(),
@@ -456,6 +475,7 @@ class SettingsMixin:
             labels = {"workshop_path": "Workshop folder", "local_mods_path": "Local mods folder", "mods_config_path": "ModsConfig path",
                       "steamcmd_path": "SteamCMD path",
                       "exclude_cosmetics": "Exclude Cosmetics", "excluded_dlcs": "Skip DLC", "auto_update_on_launch": "Auto-update on launch",
+                      "steamcmd_workers": "Parallel SteamCMD downloads",
                       "check_pack_on_launch": "Check Progression for updates on launch",
                       "details_side": "Mod details panel side",
                       "details_panel": "Mod details panel", "missing_mods_action": "When mods are missing at Play Now",

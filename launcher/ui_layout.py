@@ -7,7 +7,7 @@ import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import ttk
 
-from .config import DLC_PACKAGES, PACK_BUTTON_IDLE_TEXT
+from .config import DLC_PACKAGES, MAX_STEAMCMD_WORKERS, PACK_BUTTON_IDLE_TEXT
 from .system import ACTIVITY_LOG_PATH, asset_path
 from .theme import Rim, UI_FONT, rim_shape_image, ui_glyph
 from .mod_state import config_package_ids
@@ -43,6 +43,20 @@ class LayoutMixin:
         header.bind("<Configure>", lambda _event: self.fit_header())
         header_buttons = ttk.Frame(header)
         header_buttons.grid(row=0, column=3, padx=(8, 12))
+        # Shown only while SteamCMD downloads run (TasksMixin.stoppable_downloads).
+        self.stop_downloads_button = ttk.Button(header_buttons, text="Stop downloads", command=self.stop_downloads,
+                                                style="Compact.TButton", width=0)
+        HoverTooltip(self.stop_downloads_button, lambda: "Stop the SteamCMD downloads. Mods already downloaded are kept; "
+                                                         "a mod being saved into your Mods folder finishes first. "
+                                                         "Start again any time to download the rest.")
+        # Stop downloads takes this button's place while SteamCMD runs (it can't be used then anyway).
+        self.local_updates_button = ttk.Button(header_buttons, text="Check local mod updates",
+                                               command=self.check_local_updates_clicked, style="Compact.TButton")
+        self.local_updates_button.pack(side="left", padx=(0, 5))
+        HoverTooltip(self.local_updates_button, lambda: "Compare the mods in your local Mods folder with the Steam Workshop, "
+                                                        "list the ones with newer versions and offer to download them with "
+                                                        "SteamCMD.\nSteam updates the mods you subscribe to itself.")
+        self.local_updates_button.bind("<Configure>", lambda _event: self.after_idle(self.fit_header), add="+")
         self.pack_update_button = ttk.Button(header_buttons, text=PACK_BUTTON_IDLE_TEXT, command=self.pack_update_button_clicked, style="Compact.TButton")
         self.pack_update_button.pack(side="left", padx=(0, 5))
         HoverTooltip(self.pack_update_button, self.pack_update_tooltip)
@@ -169,6 +183,24 @@ class LayoutMixin:
             checkbox = ttk.Checkbutton(dlc_options, text=label, variable=self.dlc_choices[package], command=self.dlc_setting_changed)
             checkbox.pack(side="left", padx=3)
             self.dlc_checkbuttons.append(checkbox)
+        steamcmd_options = ttk.Frame(self.advanced_frame)
+        steamcmd_options.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        workers_label = ttk.Label(steamcmd_options, text="Parallel SteamCMD downloads:")
+        workers_label.pack(side="left", padx=(0, 4))
+        workers_box = ttk.Combobox(steamcmd_options, values=[str(count) for count in range(1, MAX_STEAMCMD_WORKERS + 1)],
+                                   textvariable=self.steamcmd_workers, state="readonly", width=3)
+        workers_box.pack(side="left")
+        workers_box.bind("<<ComboboxSelected>>", lambda _event: self.save_configured_paths())
+        workers_help = ("How many mods SteamCMD downloads at once. 1 downloads one mod at a time. "
+                        "Each extra download runs its own copy of SteamCMD, set up once from Valve "
+                        "in the launcher's data folder (about 160 MB each).")
+        HoverTooltip(workers_label, lambda: workers_help)
+        HoverTooltip(workers_box, lambda: workers_help)
+        check_button = ttk.Button(steamcmd_options, text="Check local mods for updates",
+                                  command=self.check_local_updates_clicked)
+        check_button.pack(side="left", padx=(16, 0))
+        HoverTooltip(check_button, lambda: "Compare the mods in your local Mods folder with the Steam Workshop and "
+                                           "download newer versions with SteamCMD. Steam updates subscribed mods itself.")
 
         main = ttk.Frame(self)
         self.main_pane = main

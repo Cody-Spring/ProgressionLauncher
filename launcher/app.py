@@ -13,6 +13,7 @@ from .config import (
     APP_VERSION,
     AUTO_FOLDER_WATCH,
     AUTO_PACK_CHECK,
+    DEFAULT_STEAMCMD_WORKERS,
     DLC_PACKAGES,
     FOLDER_WATCH_INTERVAL_MS,
     UPDATE_READY_ENV,
@@ -91,6 +92,10 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         self.auto_update_on_launch = BooleanVar(
             value=saved_settings.get("auto_update_on_launch") is True
         )
+        self.steamcmd_workers = tk.IntVar(value=int(saved_settings.get("steamcmd_workers", DEFAULT_STEAMCMD_WORKERS)))
+        # Set while SteamCMD downloads run: Stop downloads sets it (see TasksMixin.stoppable_downloads).
+        self.steamcmd_stop: threading.Event | None = None
+        self.close_after_downloads = False
         self.exclude_cosmetics = BooleanVar(value=saved_settings.get("exclude_cosmetics") is True)
         self.check_pack_on_launch = BooleanVar(value=saved_settings.get("check_pack_on_launch") is not False)
         self.details_side = tk.StringVar(value="left" if saved_settings.get("details_side") == "left" else "right")
@@ -421,7 +426,21 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
     def close_app(self) -> None:
         if self.update_in_progress:
             return
-        if self.steam_running is not None or self.steam_queue:
+        if self.steamcmd_stop is not None:
+            # SteamCMD would keep running on its own after the launcher closes, so stop it first.
+            if not self.close_after_downloads:
+                if not messagebox.askyesno("SteamCMD is downloading",
+                                           "Stop the downloads and quit? Mods already downloaded are kept. A mod "
+                                           "being saved into your Mods folder finishes first, so this can take a moment.",
+                                           icon="warning", parent=self):
+                    return
+                self.close_after_downloads = True
+                self.stop_downloads()
+            return  # stoppable_downloads quits once SteamCMD has stopped.
+        if self.close_after_downloads:
+            with self.steam_lock:
+                self.steam_queue.clear()
+        elif self.steam_running is not None or self.steam_queue:
             queued = self.queued_steam_count()
             waiting = f" and {queued} more {'are' if queued != 1 else 'is'} queued" if queued else ""
             if not messagebox.askyesno("Steam actions still running",

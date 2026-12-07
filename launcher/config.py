@@ -66,6 +66,10 @@ WORKSHOP_SEARCH_URL = "https://steamcommunity.com/workshop/browse/?appid=294100&
 COLLECTION_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/"
 PUBLISHED_FILE_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
 STEAM_RUN_RIMWORLD = "steam://rungameid/294100"
+# SteamCMD downloads one mod at a time, and most of each mod's time is Steam's per-item overhead,
+# so several SteamCMD installs downloading side by side finish a large pack much sooner.
+DEFAULT_STEAMCMD_WORKERS = 4
+MAX_STEAMCMD_WORKERS = 8
 STEAMCMD_DOWNLOAD_URLS = {
     "win32": "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip",
     "darwin": "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_osx.tar.gz",
