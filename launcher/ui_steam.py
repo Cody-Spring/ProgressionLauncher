@@ -442,7 +442,8 @@ class SteamActionsMixin:
             for item_id, status_text in marks.items():
                 if previous[item_id] != status_text:
                     for display in getattr(self, "marked_displays", {}).get(item_id, ()):
-                        display["status_text"] = status_text
+                        dependency_text = display.get("dependency_text", "")
+                        display["status_text"] = status_text + ("\n" + dependency_text if dependency_text else "")
 
     # --- Steam queue ----------------------------------------------------------------------
     STEAM_ACTION_LABELS = {"Subscribe on Steam", "Re-subscribe on Steam", "Unsubscribe and Delete", "Delete",

@@ -6,6 +6,9 @@ import tkinter as tk
 from tkinter import ttk
 
 from .models import ModRow, ScanResult
+from .config import DLC_PACKAGES, DLC_REQUIREMENT_CORRECTIONS
+from .mods_config import installed_expansions
+from .scanning import dependencies_for_version
 from .theme import Rim, rim_shape_image
 from .mod_state import fuzzy_mod_matches, mod_source
 from .widgets import HoverTooltip, LibraryEntry
@@ -37,6 +40,33 @@ class ModListsMixin:
         active_rows = [(row, by_item.get(row[3])) for row in self.load_order_rows]
         result = self.current_result
         installed = result.installed_ids if result else set()
+        active_packages = {package.lower() for package in self.current_sort_result.package_ids} if result and self.current_sort_result else set()
+        package_items = {package.lower(): item for item, package in result.installed_package_ids.items()
+                         if package and item not in result.unregistered_ids} if result else {}
+        available_packages = set(package_items) | {"ludeon.rimworld"} | (set(installed_expansions(result.local_mods_path)) if result else set())
+        available_packages.update(package for package in active_packages if package.startswith('ludeon.rimworld'))
+        issues_by_item = {}
+        if result:
+            for item_id in result.item_paths:
+                metadata = result.metadata_for_display(item_id)
+                if not metadata:
+                    continue
+                dependencies = dependencies_for_version(metadata, result.game_version)
+                if metadata.package_id in DLC_REQUIREMENT_CORRECTIONS:
+                    dependencies.add(DLC_REQUIREMENT_CORRECTIONS[metadata.package_id][1])
+                issues = []
+                for package in sorted(dependencies):
+                    package = package.lower()
+                    if package == metadata.package_id.lower():
+                        continue
+                    state = 'missing' if package not in available_packages else (
+                        'inactive' if metadata.package_id.lower() in active_packages and package not in active_packages else '')
+                    if state:
+                        dep_item = package_items.get(package)
+                        name = DLC_PACKAGES.get(package) or (result.display_mod_name(dep_item) if dep_item else package)
+                        issues.append((name, state))
+                if issues:
+                    issues_by_item[item_id] = issues
         def is_missing(row) -> bool:
             # Missing Mods lists only what the next launch needs and does not have, so its buttons always
             # have something to get. Pack mods you turned off, or skip for DLC, stay in Inactive even when
@@ -123,9 +153,14 @@ class ModListsMixin:
                 queued = queue_marks.get(provider_id) if item_id else None
                 if queued:
                     symbol, status_text = "waiting", queued
+                issues = issues_by_item.get(provider_id, ())
+                dependency_text = "\n".join(f"Requires {name} ({state})" for name, state in issues)
+                if issues:
+                    status_text += "\n" + dependency_text
                 display = {"values": values, "category": category, "status": symbol, "status_text": status_text,
                            "source": source, "dual": dual, "tooltip": tooltip,
-                           "has_local": bool(provider_id in installed and (source == "local" or dual))}
+                           "has_local": bool(provider_id in installed and (source == "local" or dual)),
+                           "dependency_issues": bool(issues), "dependency_text": dependency_text}
                 if queued:
                     self.marked_displays.setdefault(provider_id, []).append(display)
                 if state in {"Missing", "Needs SteamCMD", "Needs re-subscribe"}: tags.append("missing")
@@ -189,12 +224,15 @@ class ModListsMixin:
                 counts[entry.display["status"]] = counts.get(entry.display["status"], 0) + 1
                 if entry.display.get("has_local"):
                     counts["local"] = counts.get("local", 0) + 1
+                if entry.display.get("dependency_issues"):
+                    counts["dependency"] = counts.get("dependency", 0) + 1
             self.list_chip_counts[kind] = counts
             self.layout_list_chips(kind)
         eligible = [[entry for entry in group
-                     if (not (self.list_filters[kind] - {"local"})
-                         or entry.display["status"] in self.list_filters[kind] - {"local"})
-                     and ("local" not in self.list_filters[kind] or entry.display.get("has_local"))]
+                     if (not (self.list_filters[kind] - {"local", "dependency"})
+                         or entry.display["status"] in self.list_filters[kind] - {"local", "dependency"})
+                     and ("local" not in self.list_filters[kind] or entry.display.get("has_local"))
+                     and ("dependency" not in self.list_filters[kind] or entry.display.get("dependency_issues"))]
                     for kind, group in zip(list_kinds, eligible)]
         counts = (self.active_count, self.inactive_count, self.missing_count)
         titles = ("Active Mods", "Inactive Mods", "Missing Mods")
@@ -263,7 +301,7 @@ class ModListsMixin:
                 tree.heading(key, text=label + ((" ▾" if self.inactive_sort_reverse else " ▴") if key == column else ""))
         self.apply_mod_filters()
 
-    CHIP_SYMBOLS = ("check", "homebrew", "caution", "unpacked", "disabled", "missing", "resubscribe", "game", "local")
+    CHIP_SYMBOLS = ("dependency", "check", "homebrew", "caution", "unpacked", "disabled", "missing", "resubscribe", "game", "local")
 
     def build_list_chips(self, kind: str, title_row, title_label) -> None:
         """Filter chips for one list, at the right of its title. Only statuses the list contains get a chip."""
@@ -272,7 +310,7 @@ class ModListsMixin:
         chips: dict[str, tk.Canvas] = {}
         for symbol in self.CHIP_SYMBOLS:
             chip = tk.Canvas(holder, width=40, height=26, bg=Rim.BG, highlightthickness=0, bd=0, cursor="hand2", takefocus=True)
-            chip.symbol, chip.kind, chip.label, chip.hover = symbol, kind, ModListView.STATUS_LABELS[symbol], False
+            chip.symbol, chip.kind, chip.label, chip.hover = symbol, kind, self.status_label(symbol), False
             chip.count, chip.compact = 0, True
             chip.bind("<Enter>", lambda _event, c=chip: self.set_chip_hover(c, True), add="+")
             chip.bind("<Leave>", lambda _event, c=chip: self.set_chip_hover(c, False), add="+")
@@ -283,7 +321,8 @@ class ModListsMixin:
             HoverTooltip(chip, lambda c=chip: (
                 f"{c.label} · {c.count:,} in this list\n"
                 + ("Click to stop filtering by it." if c.symbol in self.list_filters[c.kind]
-                   else ("Click to show mods with a local copy, including those using Steam. Combines with status filters."
+                   else ("Click to show mods with missing or inactive requirements. Combines with other filters."
+                         if c.symbol == "dependency" else "Click to show mods with a local copy, including those using Steam. Combines with status filters."
                          if c.symbol == "local" else "Click to show only these in this list. Pick more than one to combine them."))))
             chips[symbol] = chip
         self.list_chips[kind] = chips
@@ -293,6 +332,8 @@ class ModListsMixin:
     def status_label(self, symbol: str) -> str:
         """Chip and status names. With homebrew packs, "Not in Progression" becomes "Not in your pack"."""
         result = getattr(self, "current_result", None)
+        if symbol == "dependency":
+            return "Dependency issues"
         if symbol == "caution" and result is not None and result.pack_name != "Progression":
             return "Not in your pack"
         return ModListView.STATUS_LABELS[symbol]
@@ -385,7 +426,11 @@ class ModListsMixin:
         width, height = int(chip.cget("width")), int(chip.cget("height"))
         chip.delete("all")
         chip.create_image(0, 0, anchor="nw", image=rim_shape_image(chip, width, height, fill, edge))
-        ModListView.draw_status(chip, chip.symbol, 10, height // 2)
+        if chip.symbol == "dependency":
+            chip.create_oval(11, 5, 27, 21, fill="#cf4545", outline="#ef7474")
+            chip.create_text(19, height // 2, text="!", fill="white", font=("Arial", 10, "bold"))
+        else:
+            ModListView.draw_status(chip, chip.symbol, 10, height // 2)
         x = 30
         if not chip.compact:
             chip.create_text(x, height // 2, text=chip.label, anchor="w", fill=Rim.TEXT, font=self.chip_font)

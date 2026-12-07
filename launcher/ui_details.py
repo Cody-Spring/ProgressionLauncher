@@ -13,6 +13,7 @@ from .mod_state import apply_mod_source_choice, load_mod_source_choices, save_mo
 from .scanning import dependencies_for_version, read_about_details, scan_game_version
 from .widgets import DetailWriter, background_read, read_mod_thumbnail
 from .mod_list_view import ModListView
+from .mods_config import installed_expansions
 
 
 class DetailsMixin:
@@ -306,9 +307,12 @@ class DetailsMixin:
     def dependency_status(self, package: str) -> tuple[str, str, str | None]:
         """(display name, ok/inactive/missing/game, item ID to jump to) for a required package ID."""
         package = package.lower()
-        if package in DLC_PACKAGES or package == "ludeon.rimworld":
-            return DLC_PACKAGES.get(package, "RimWorld"), "game", None
         result = self.current_result
+        if package in DLC_PACKAGES or package == "ludeon.rimworld":
+            name = DLC_PACKAGES.get(package, "RimWorld")
+            if package == "ludeon.rimworld" or (self.current_sort_result and package in self.current_sort_result.package_ids):
+                return name, "game", None
+            return name, "inactive" if result and package in installed_expansions(result.local_mods_path) else "missing", None
         by_package = getattr(self, "_detail_package_index", None)
         if result is None:
             return package, "missing", None
@@ -322,8 +326,9 @@ class DetailsMixin:
             return package, "missing", None
         metadata = result.metadata_for_display(item_id)
         name = metadata.name if metadata else package
-        active = self.tree.exists(f"active:{item_id}") or any(
-            self.tree.exists(f"active:{old}") for old, new in result.replaced_items.items() if new == item_id)
+        active_ids = {row[3] for row in self.load_order_rows if row[3]}
+        active = item_id in active_ids or any(
+            old in active_ids for old, new in result.replaced_items.items() if new == item_id)
         return name, "ok" if active else "inactive", item_id
 
     def jump_to_mod(self, item_id: str, name: str) -> None:

@@ -388,7 +388,12 @@ class ModListView(tk.Frame):
             mid = y + self.ROW_HEIGHT // 2
             background = None
             if iid in selected:
-                background = canvas.create_rectangle(left, y + 2, right, y + self.ROW_HEIGHT - 2, tags=tag, fill=Rim.SELECT, outline=Rim.SELECT_EDGE)
+                background = canvas.create_rectangle(left, y + 2, right, y + self.ROW_HEIGHT - 2, tags=tag, fill=Rim.SELECT,
+                                                     outline="#e05252" if row.get("dependency_issues") else Rim.SELECT_EDGE,
+                                                     width=2 if row.get("dependency_issues") else 1)
+            elif row.get("dependency_issues"):
+                background = canvas.create_rectangle(left, y + 1, right, y + self.ROW_HEIGHT - 1, tags=tag,
+                                                     fill=Rim.ROW_ALT if index % 2 else "", outline="#e05252", width=2)
             elif index % 2:
                 background = canvas.create_rectangle(left, y, right, y + self.ROW_HEIGHT, tags=tag, fill=Rim.ROW_ALT, outline="")
             foreground = "#ffffff" if iid in selected else Rim.BODY
