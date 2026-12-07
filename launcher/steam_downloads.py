@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import APP_ID, PUBLISHED_FILE_DETAILS_URL
+from .errors import steam_result_explanation
 from .steam_paths import steam_root_candidates, steamcmd_workers_root
 
 
@@ -129,7 +130,7 @@ def resubscribe_steam_mods(game_root: Path, item_ids: list[str], workshop_path: 
     for item_id in item_ids:
         if item_id not in unsubscribed:
             entry = results.get(item_id, {})
-            failed[item_id] = "Steam couldn't unsubscribe: " + (entry.get("error") or f"Steam result {entry.get('result', 0)}")
+            failed[item_id] = "Steam couldn't unsubscribe: " + steam_result_explanation(entry)
     if not unsubscribed:
         return [], failed, account
     progress(f"Unsubscribed{account} from {len(unsubscribed)} mod{'s' if len(unsubscribed) != 1 else ''} to re-subscribe. "
@@ -159,7 +160,7 @@ def resubscribe_steam_mods(game_root: Path, item_ids: list[str], workshop_path: 
             done.append(item_id)
             progress(f"Re-subscribed{account} to {name(item_id)} ({item_id}). Steam is downloading it again.")
         else:
-            failed[item_id] = "Steam couldn't subscribe again: " + (entry.get("error") or f"Steam result {entry.get('result', 0)}")
+            failed[item_id] = "Steam couldn't subscribe again: " + steam_result_explanation(entry)
     return done, failed, account
 
 

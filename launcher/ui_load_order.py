@@ -7,6 +7,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from .errors import user_error_message
 
 from .config import AUTO_FOLDER_WATCH, DLC_PACKAGES, FOLDER_WATCH_INTERVAL_MS
 from .models import ModRow, ScanResult, SortResult
@@ -484,7 +485,7 @@ class LoadOrderMixin:
             return result, load_mod_choices()
         except (OSError, ValueError) as exc:
             self.progress(f"{title}: {exc}")
-            messagebox.showerror(title, str(exc), parent=self)
+            messagebox.showerror(title, user_error_message(exc), parent=self)
             return None
 
     def load_list_from_save(self) -> None:
@@ -508,7 +509,7 @@ class LoadOrderMixin:
             save = read_save_mod_list(path)
         except (OSError, ValueError) as exc:
             self.progress(f"{title}: {exc}")
-            messagebox.showerror(title, str(exc), parent=self)
+            messagebox.showerror(title, user_error_message(exc), parent=self)
             return
         self.apply_imported_list(result, save, choices, path.stem, title, "save", game_version)
 
@@ -531,7 +532,7 @@ class LoadOrderMixin:
             mods = read_mod_list_export(path)
         except (OSError, ValueError) as exc:
             self.progress(f"{title}: {exc}")
-            messagebox.showerror(title, str(exc), parent=self)
+            messagebox.showerror(title, user_error_message(exc), parent=self)
             return
         self.apply_imported_list(result, mods, choices, path.stem, title, "list", result.game_version or "")
 
@@ -589,8 +590,9 @@ class LoadOrderMixin:
     def mod_change_name(self, item_id: str) -> str:
         if self.current_result:
             name = self.current_result.display_mod_name(item_id)
-            if name != 'Unknown local mod' and not name.startswith('Workshop mod '):
+            if not name.startswith('Unknown local mod') and not name.startswith('Workshop mod '):
                 return name
+            return getattr(self, "save_mod_titles", {}).get(item_id) or name
         return getattr(self, "save_mod_titles", {}).get(item_id) or item_id
 
     def refresh_mod_overrides(self) -> None:
@@ -632,7 +634,7 @@ class LoadOrderMixin:
             return True
         except (OSError, ValueError) as exc:
             self.progress(f"Could not save manual mod change: {exc}")
-            messagebox.showerror("Mod change was not saved", str(exc))
+            messagebox.showerror("Mod change was not saved", user_error_message(exc))
             return False
 
     def undo_shortcut(self, _event=None):
@@ -661,7 +663,7 @@ class LoadOrderMixin:
             self.refresh_mod_overrides()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.progress(f"Undo failed: {exc}")
-            messagebox.showerror("Could not undo mod change", str(exc))
+            messagebox.showerror("Could not undo mod change", user_error_message(exc))
 
     def download_missing(self) -> None:
         result = self.current_result
@@ -765,7 +767,7 @@ class LoadOrderMixin:
             write_mod_list_export(path, entries, result.game_version or "")
         except (RuntimeError, OSError, ValueError) as exc:
             self.progress(f"{title} failed: {exc}")
-            messagebox.showerror(title, str(exc), parent=self)
+            messagebox.showerror(title, user_error_message(exc), parent=self)
             return
         count = sum(1 for package_id, _steam, _name in entries if not package_id.startswith("ludeon.rimworld"))
         self.progress(f"Saved the Active list ({count:,} mods) to {path}. Import list... > From export file loads it back.")
@@ -803,7 +805,7 @@ class LoadOrderMixin:
                 self.after(0, lambda: messagebox.showinfo("Mod list saved", f"Saved the Active list to {path}"))
             except (RuntimeError, OSError) as exc:
                 self.progress(f"Write failed: {exc}")
-                error = str(exc)
+                error = user_error_message(exc)
                 self.after(0, lambda: messagebox.showerror("Write failed", error))
 
         self.run_busy_worker("Writing mod config...", worker)

@@ -18,6 +18,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 from .config import APP_VERSION, STEAM_RUN_RIMWORLD
+from .errors import user_error_message
 from .updater import (
     LauncherUpdate,
     check_for_update,
@@ -157,7 +158,8 @@ class TasksMixin:
                 else:
                     staged, checksum = stage_windows_update(update, executable, self.progress, report_download)
             except (OSError, ValueError, RuntimeError) as exc:
-                self.after(0, self.launcher_update_failed, str(exc))
+                self.progress(f"Launcher update failed: {exc}")
+                self.after(0, self.launcher_update_failed, user_error_message(exc))
             else:
                 self.after(0, self.finish_launcher_update, executable, staged, checksum)
 
@@ -185,7 +187,8 @@ class TasksMixin:
                 start_windows_handoff(executable, staged, checksum)
         except (OSError, ValueError, KeyError) as exc:
             shutil.rmtree(staged.parent.parent if sys.platform == "darwin" else staged.parent, ignore_errors=True)
-            self.launcher_update_failed(str(exc))
+            self.progress(f"Launcher update failed: {exc}")
+            self.launcher_update_failed(user_error_message(exc))
             return
         self.destroy()
 
@@ -512,7 +515,7 @@ class TasksMixin:
                 self.progress(str(exc))
             except (RuntimeError, OSError, urllib.error.URLError, subprocess.SubprocessError) as exc:
                 self.progress(f"Local mod update failed: {exc}")
-                error = str(exc)
+                error = user_error_message(exc)
                 self.after(0, lambda: messagebox.showerror("Local mod update failed", error))
             finally:
                 if old_env is None:
@@ -721,8 +724,8 @@ class TasksMixin:
                     self.current_result = result
                     self.after(0, lambda: self.render_result(result))
                     raise RuntimeError(
-                        f"{len(result.unregistered_ids)} mods are still present only as non-loadable Workshop folders. "
-                        "Run the SteamCMD download step again, or check that Local Mods points to RimWorld's Mods folder."
+                        f"Steam hasn't made {len(result.unregistered_ids)} mod(s) ready for RimWorld yet. "
+                        "Try downloading them again, or check the Local Mods folder in Settings > File Locations."
                     )
                 self.current_result = result
                 self.after(0, lambda: self.render_result(result))
@@ -736,7 +739,7 @@ class TasksMixin:
                 self.progress(str(exc))
             except (RuntimeError, OSError, urllib.error.URLError, subprocess.SubprocessError) as exc:
                 self.progress(f"Play Now failed: {exc}")
-                error = str(exc)
+                error = user_error_message(exc)
                 self.after(0, lambda: messagebox.showerror("Play Now failed", error))
             finally:
                 if old_env is None:
@@ -761,7 +764,7 @@ class TasksMixin:
                     self.after(0, lambda: self.show_pack_changes_dialog(added, removed, applied=True))
             except (RuntimeError, urllib.error.URLError, OSError) as exc:
                 self.progress(f"Scan failed: {exc}")
-                error = str(exc)
+                error = user_error_message(exc)
                 self.after(0, lambda: messagebox.showerror("Scan failed", error))
 
         self.run_busy_worker("Scanning pack...", worker)

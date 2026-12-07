@@ -362,10 +362,10 @@ def recover_staged_replacements(local_mods_path: Path) -> None:
                 os.replace(backup, archive / backup.name)
 
 
-def promote_staged_mod(source: Path, local_mods_path: Path, item_id: str) -> None:
+def promote_staged_mod(source: Path, local_mods_path: Path, item_id: str, name: str = "the mod") -> None:
     """Copy to the Mods filesystem first; retain the old version until replacement succeeds."""
     if not item_id.isdigit() or path_is_junction_or_link(source) or not read_package_id(source):
-        raise RuntimeError(f"Staged mod {item_id} is missing or incomplete.")
+        raise RuntimeError(f"The download for {name} is missing or incomplete. Try downloading it again.")
     parent = local_mods_path.parent
     backup_root = parent / f'.{local_mods_path.name}.progressor-backups'
     backup_root.mkdir(parents=True, exist_ok=True)
@@ -774,7 +774,7 @@ def run_steamcmd_downloads(
                     continue
                 # Another repeated command can report success for the same item.
                 batch_finished.remove(item_id)
-                promote_staged_mod(staging / item_id, downloaded_root, item_id)
+                promote_staged_mod(staging / item_id, downloaded_root, item_id, result.display_mod_name(item_id))
                 with state_lock:
                     if item_id in checked_ids:
                         installed_times[item_id] = checked_ids[item_id]
@@ -937,11 +937,11 @@ def run_steamcmd_downloads(
             loadable = loadable_ids(targets)
             incomplete = [item_id for item_id in targets if item_id not in loadable]
             if incomplete:
-                preview = ", ".join(incomplete[:10])
-                suffix = f" and {len(incomplete) - 10} more" if len(incomplete) > 10 else ""
+                preview = "\n".join(f"• {result.display_mod_name(item_id)}" for item_id in incomplete[:10])
+                suffix = f"\n…and {len(incomplete) - 10} more." if len(incomplete) > 10 else ""
                 raise RuntimeError(
-                    f"{len(incomplete)} SteamCMD mod(s) are still missing or incomplete after retry: "
-                    f"{preview}{suffix}. Check the connection and click Download Local Copy by Missing Mods again."
+                    f"Steam couldn't finish downloading {len(incomplete)} mod(s), even after trying again:\n\n"
+                    f"{preview}{suffix}\n\nCheck your internet connection and free disk space, then try the download again."
                 )
         else:
             progress("SteamCMD reported an error, but Steam finished every requested mod "

@@ -123,7 +123,7 @@ def read_save_mod_list(path: Path) -> SaveModList:
                 if element.tag in ("game", "scenario"):
                     break  # Past the header without a <meta>.
     except ET.ParseError as exc:
-        raise ValueError(f"{path.name} isn't a readable RimWorld save ({exc}).") from exc
+        raise ValueError(f"{path.name} isn't a readable RimWorld save. Try another save or restore a backup.") from exc
     if meta is None or meta.find("modIds") is None:
         raise ValueError(f"{path.name} doesn't list the mods it was saved with.")
 
@@ -267,7 +267,7 @@ def read_mod_list_export(path: Path) -> SaveModList:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ValueError(f"{path.name} isn't a mod list saved by the launcher ({exc}).") from exc
+        raise ValueError(f"{path.name} isn't a readable mod list. Choose a file created with Export list.") from exc
     if not isinstance(data, dict) or data.get("format") != MOD_LIST_FORMAT or not isinstance(data.get("mods"), list):
         raise ValueError(f"{path.name} isn't a mod list saved by the launcher's Export list.")
     packages: dict[str, None] = {}

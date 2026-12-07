@@ -11,6 +11,7 @@ import webbrowser
 import zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from .errors import user_error_message
 
 from .config import (
     APP_VERSION,
@@ -425,8 +426,8 @@ class SettingsMixin:
                     ),
                 )
             except (RuntimeError, OSError, urllib.error.URLError, zipfile.BadZipFile) as exc:
-                error = str(exc)
-                self.progress(f"SteamCMD installation failed: {error}")
+                error = user_error_message(exc)
+                self.progress(f"SteamCMD installation failed: {exc}")
                 self.after(0, lambda: messagebox.showerror("SteamCMD installation failed", error))
 
         self.run_busy_worker("Downloading missing mods...", worker)

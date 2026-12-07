@@ -76,8 +76,8 @@ class ScanResult:
         return self.preview_metadata[path]
 
     def display_mod_name(self, item_id: str) -> str:
-        item = self.required.get(item_id) or self.dlc_excluded_items.get(item_id)
-        metadata = self.metadata_for_display(item_id)
+        item = self.required.get(item_id) or getattr(self, 'dlc_excluded_items', {}).get(item_id)
+        metadata = self.metadata_for_display(item_id) if item_id in getattr(self, 'item_paths', {}) else None
         name = (item.title if item else '') or (metadata.name if metadata else '')
         name = name or getattr(self, 'remembered_mod_names', {}).get(item_id, '')
         if name and name != item_id and not name.startswith('local.'):

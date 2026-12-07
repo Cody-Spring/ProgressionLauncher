@@ -4,6 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
+from .errors import user_error_message
 
 from .config import DLC_PACKAGES, DLC_REQUIREMENT_CORRECTIONS
 from .system import ACTIVITY_LOG_PATH, open_folder
@@ -118,7 +119,8 @@ class DetailsMixin:
             save_mod_source_choices(choices)
         except OSError as exc:
             self.progress(f"Could not save mod copy choice: {exc}")
-            messagebox.showerror("Mod copy choice was not saved", str(exc))
+            self.progress(f"Mod copy choice was not saved: {exc}")
+            messagebox.showerror("Mod copy choice was not saved", user_error_message(exc))
             return
         apply_mod_source_choice(result, item_id, source)
         label = {"steam": "Steam Workshop", "local": "local folder"}[source]
@@ -363,7 +365,8 @@ class DetailsMixin:
                     open_folder(path)
                     self.progress(f"Opened mod folder: {self.mod_change_name(item_id)} — {path}.")
                 except OSError as exc:
-                    messagebox.showerror("Could not open folder", str(exc))
+                    self.progress(f"Could not open folder: {exc}")
+                    messagebox.showerror("Could not open folder", user_error_message(exc))
 
     def toggle_activity(self) -> None:
         self.log_visible = not self.log_visible
@@ -382,4 +385,5 @@ class DetailsMixin:
             open_folder(ACTIVITY_LOG_PATH.parent)
             self.progress("Opened the saved activity logs folder.")
         except OSError as exc:
-            messagebox.showerror("Could not open activity logs", str(exc))
+            self.progress(f"Could not open activity logs: {exc}")
+            messagebox.showerror("Could not open activity logs", user_error_message(exc))

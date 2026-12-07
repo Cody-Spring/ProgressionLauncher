@@ -11,6 +11,7 @@ from pathlib import Path
 from tkinter import BooleanVar, messagebox, ttk
 
 from .config import WORKSHOP_URL
+from .errors import steam_result_explanation, user_error_message
 from .theme import UI_FONT, Rim, ui_glyph
 
 
@@ -862,7 +863,7 @@ class PackUpdateDialog(tk.Toplevel):
                         self.job_download(row)
                 except Exception as exc:  # Report any failure on its rows instead of losing the thread.
                     for item in batch:
-                        self.finish(item, "failed", str(exc) or type(exc).__name__)
+                        self.finish(item, "failed", user_error_message(exc))
         finally:
             self.queue_running = False
             if not self.jobs.empty():
@@ -882,7 +883,7 @@ class PackUpdateDialog(tk.Toplevel):
                 self.app.progress(f"Subscribed to {row.name} ({row.item_id}) on Steam from the pack update review.")
                 self.later(lambda r=row: self.wait_for_steam(r, time.monotonic()))
             else:
-                self.finish(row, "failed", "Steam couldn't subscribe: " + (entry.get("error") or f"Steam result {entry.get('result', 0)}"))
+                self.finish(row, "failed", "Steam couldn't subscribe: " + steam_result_explanation(entry))
 
     def wait_for_steam(self, row: PackUpdateRow, started: float) -> None:
         """Steam downloads in the background. The row ticks once the mod's About.xml arrives."""
@@ -907,7 +908,7 @@ class PackUpdateDialog(tk.Toplevel):
             for item_id in subscribed:
                 entry = report.get("results", {}).get(item_id, {})
                 if entry.get("result") != STEAM_RESULT_OK:
-                    failed[item_id] = "Steam couldn't unsubscribe: " + (entry.get("error") or f"Steam result {entry.get('result', 0)}")
+                    failed[item_id] = "Steam couldn't unsubscribe: " + steam_result_explanation(entry)
         workshop_text = self.app.workshop_path.get().strip()
         workshop_root = Path(workshop_text) if workshop_text else None
         deadline = time.monotonic() + STEAM_REMOVAL_WAIT_SECONDS  # One wait for the whole batch.

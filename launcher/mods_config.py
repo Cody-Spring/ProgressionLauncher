@@ -168,19 +168,24 @@ def write_mods_config(
 def unloadable_kept_on_message(result: ScanResult, item_ids: set[str]) -> str:
     """Name each mod you chose to load that RimWorld can't load, and say why."""
     lines = []
+    missing_names = False
     for item_id in sorted(item_ids, key=mod_item_sort_key):
         title = result.display_mod_name(item_id)
+        missing_names |= title.startswith("Unknown local mod")
         choice = "moved to Active" if item_id in result.moved_active_ids else "pinned to always load"
         if item_id not in result.installed_ids:
             reason = ("it isn't installed. Subscribe to it on Steam or download a local copy"
                       if item_id.isdigit() else "its local folder is missing. Restore or reinstall the mod")
         elif item_id in result.unregistered_ids:
-            reason = "only a Workshop folder Steam doesn't list is there. Subscribe to it again or download a local copy"
+            reason = "Steam hasn't registered its Workshop files. Subscribe again or download a local copy"
         else:
-            reason = "its About.xml has no packageId, so RimWorld can't load it"
+            reason = "its mod information is incomplete. Reinstall or repair the mod"
         lines.append(f"• {title}: {choice}, but {reason}.")
+    unknown_note = ("\n\nThe launcher no longer has the name of an unknown local mod. "
+                    "Its saved choice is still shown in Inactive Mods so you can clear it." if missing_names else "")
     return ("Cannot launch: these mods are set to load, but RimWorld can't load them:\n"
             + "\n".join(lines)
+            + unknown_note
             + "\n\nRestore the mods, or find them in Inactive Mods and right-click them. "
               "Choose Reset to Progression default for moved mods, or Unpin for pinned mods. "
               "Then try Play Now again.")

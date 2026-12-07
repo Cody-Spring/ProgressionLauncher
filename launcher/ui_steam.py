@@ -11,6 +11,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 from .config import WORKSHOP_URL
+from .errors import steam_result_explanation, user_error_message
 from .mod_state import load_mod_choices
 from .steam_ugc import (
     STEAM_REMOVAL_WAIT_SECONDS,
@@ -265,13 +266,13 @@ class SteamActionsMixin:
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 self.progress(f"Steam unsubscribe failed, so nothing was deleted: {exc}")
                 for item_id in targets:
-                    self.steam_failures.append(f"{self.mod_change_name(item_id)}: Steam unsubscribe failed ({exc}). Nothing was deleted.")
+                    self.steam_failures.append(f"{self.mod_change_name(item_id)}: Steam unsubscribe failed. {user_error_message(exc)} Nothing was deleted.")
                 return
             account = f" as {report['user']}" if report.get("user") else ""
             for item_id in subscribed_ids:
                 entry = report.get("results", {}).get(item_id, {})
                 if entry.get("result") != STEAM_RESULT_OK:
-                    failed[item_id] = entry.get("error") or f"Steam result {entry.get('result', 0)}"
+                    failed[item_id] = steam_result_explanation(entry)
         workshop_root = Path(self.workshop_path.get().strip()) if self.workshop_path.get().strip() else None
         deadline = time.monotonic() + STEAM_REMOVAL_WAIT_SECONDS
         for item_id in targets:
@@ -283,7 +284,8 @@ class SteamActionsMixin:
                     self.removal_folders(item_id), workshop_root, item_id in subscribed,
                     wait=max(0.0, deadline - time.monotonic()), on_wait=lambda name=name: self.progress(f"Waiting for Steam to remove {name}'s files…"))
             except OSError as exc:
-                failed[item_id] = str(exc)
+                self.progress(f"Could not remove {name}: {exc}")
+                failed[item_id] = user_error_message(exc)
                 continue
             if removed_by == "pending":
                 self.steam_pending.append(item_id)
@@ -337,12 +339,12 @@ class SteamActionsMixin:
                         done.append(item_id)
                         self.progress(f"Subscribed to {self.mod_change_name(item_id)} ({item_id}) on Steam{account}.")
                     else:
-                        failures[item_id] = "Steam could not subscribe: " + (entry.get("error") or f"Steam result {entry.get('result', 0)}")
+                        failures[item_id] = "Steam could not subscribe: " + steam_result_explanation(entry)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             self.progress(f"Steam subscribe failed: {exc}")
             for item_id in item_ids:
                 if item_id not in done:
-                    failures.setdefault(item_id, f"Steam subscribe failed: {exc}")
+                    failures.setdefault(item_id, f"Steam subscribe failed: {user_error_message(exc)}")
         for item_id, reason in failures.items():
             self.progress(f"{self.mod_change_name(item_id)} ({item_id}): {reason}.")
             self.steam_failures.append(f"{self.mod_change_name(item_id)}: {reason}.")
@@ -425,7 +427,7 @@ class SteamActionsMixin:
                 self.progress(f"Subscribed to {self.mod_change_name(item_id)} ({item_id}) on Steam again and asked Steam to download it now.")
             else:
                 tracker.fail([item_id], "Steam undid the subscription, and subscribing again failed: "
-                             + (entry.get("error") or f"Steam result {entry.get('result', 0)}"))
+                             + steam_result_explanation(entry))
 
     def show_download_status(self, marks: dict[str, str], summary: str, changed: bool) -> None:
         previous, self.download_marks = self.download_marks, marks

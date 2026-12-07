@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import messagebox, ttk
+from .errors import user_error_message
 
 from .config import HOMEBREW_BUTTON_FOUND_TEXT, PACK_BUTTON_FOUND_TEXT, PACK_BUTTON_IDLE_TEXT
 from .models import WorkshopItem
@@ -73,7 +74,8 @@ class PackUpdatesMixin:
             try:
                 fresh = fetch_required_items(lambda _message: None, save_cache=False, fallback_to_cache=False)
             except Exception as exc:  # Offline or Steam unavailable: keep the saved list.
-                error = str(exc)
+                self.progress(f"Could not check Progression for updates: {exc}")
+                error = user_error_message(exc)
                 self.after(0, lambda: self.finish_pack_update_check(None, error, interactive))
                 return
             homebrew: dict[str, tuple[str, dict[str, WorkshopItem]]] = {}
@@ -178,8 +180,8 @@ class PackUpdatesMixin:
                 self.after(0, self.refresh_homebrew_tab)
                 self.progress("Applied the update. New mods are listed under Missing Mods.")
             except (RuntimeError, OSError) as exc:
-                error = str(exc)
-                self.progress(f"Could not apply the Progression update: {error}")
+                self.progress(f"Could not apply the Progression update: {exc}")
+                error = user_error_message(exc)
                 self.after(0, lambda: messagebox.showerror("Update failed", error))
 
         self.pending_pack_items = None
