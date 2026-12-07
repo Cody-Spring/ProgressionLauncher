@@ -337,7 +337,10 @@ class LayoutMixin:
         ):
             panel.columnconfigure(0, weight=1)
             panel.rowconfigure(2, weight=1)
-            title_row = ttk.Frame(panel)
+            # Chips compact to the available space; their requested widths must not force
+            # the other mod list narrower when a new filter appears.
+            title_row = ttk.Frame(panel, height=30)
+            title_row.pack_propagate(False)
             title_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
             title_label = ttk.Label(title_row, textvariable=count, style="Title.TLabel")
             title_label.pack(side="left")
@@ -345,6 +348,8 @@ class LayoutMixin:
             if kind == "active":
                 self.reset_pack_button = ttk.Button(title_row, text="Reset to Progression", style="Small.TButton",
                                                     command=self.reset_to_progression, state="disabled")
+                self.reset_pack_full_width = self.reset_pack_button.winfo_reqwidth()
+                self.reset_pack_compact = False
                 self.reset_pack_anchor = title_label  # Packed beside the title only while mods are moved.
                 HoverTooltip(self.reset_pack_button, self.reset_pack_tooltip)
             self.build_list_chips(kind, title_row, title_label)

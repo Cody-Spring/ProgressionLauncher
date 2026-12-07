@@ -26,7 +26,7 @@ class ModListView(tk.Frame):
     STATUS_LABELS = {"check": "In Progression", "caution": "Not in Progression", "disabled": "Disabled",
                      "homebrew": "Homebrew", "unpacked": "Removed by homebrew",
                      "missing": "Missing", "resubscribe": "Needs re-subscribe", "game": "Game / DLC",
-                     "waiting": "Queued"}
+                     "waiting": "Queued", "local": "Local Mods"}
 
     def __init__(self, parent, columns, headings, widths, stretch="title", *, source_command=None,
                  empty_text="Nothing to show", min_rows: int | None = None, show_header: bool = True) -> None:

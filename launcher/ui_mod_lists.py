@@ -124,7 +124,8 @@ class ModListsMixin:
                 if queued:
                     symbol, status_text = "waiting", queued
                 display = {"values": values, "category": category, "status": symbol, "status_text": status_text,
-                           "source": source, "dual": dual, "tooltip": tooltip}
+                           "source": source, "dual": dual, "tooltip": tooltip,
+                           "has_local": bool(provider_id in installed and (source == "local" or dual))}
                 if queued:
                     self.marked_displays.setdefault(provider_id, []).append(display)
                 if state in {"Missing", "Needs SteamCMD", "Needs re-subscribe"}: tags.append("missing")
@@ -186,9 +187,14 @@ class ModListsMixin:
             counts: dict[str, int] = {}
             for entry in group:
                 counts[entry.display["status"]] = counts.get(entry.display["status"], 0) + 1
+                if entry.display.get("has_local"):
+                    counts["local"] = counts.get("local", 0) + 1
             self.list_chip_counts[kind] = counts
             self.layout_list_chips(kind)
-        eligible = [[entry for entry in group if entry.display["status"] in self.list_filters[kind]] if self.list_filters[kind] else group
+        eligible = [[entry for entry in group
+                     if (not (self.list_filters[kind] - {"local"})
+                         or entry.display["status"] in self.list_filters[kind] - {"local"})
+                     and ("local" not in self.list_filters[kind] or entry.display.get("has_local"))]
                     for kind, group in zip(list_kinds, eligible)]
         counts = (self.active_count, self.inactive_count, self.missing_count)
         titles = ("Active Mods", "Inactive Mods", "Missing Mods")
@@ -257,7 +263,7 @@ class ModListsMixin:
                 tree.heading(key, text=label + ((" ▾" if self.inactive_sort_reverse else " ▴") if key == column else ""))
         self.apply_mod_filters()
 
-    CHIP_SYMBOLS = ("check", "homebrew", "caution", "unpacked", "disabled", "missing", "resubscribe", "game")
+    CHIP_SYMBOLS = ("check", "homebrew", "caution", "unpacked", "disabled", "missing", "resubscribe", "game", "local")
 
     def build_list_chips(self, kind: str, title_row, title_label) -> None:
         """Filter chips for one list, at the right of its title. Only statuses the list contains get a chip."""
@@ -277,7 +283,8 @@ class ModListsMixin:
             HoverTooltip(chip, lambda c=chip: (
                 f"{c.label} · {c.count:,} in this list\n"
                 + ("Click to stop filtering by it." if c.symbol in self.list_filters[c.kind]
-                   else "Click to show only these in this list. Pick more than one to combine them.")))
+                   else ("Click to show mods with a local copy, including those using Steam. Combines with status filters."
+                         if c.symbol == "local" else "Click to show only these in this list. Pick more than one to combine them."))))
             chips[symbol] = chip
         self.list_chips[kind] = chips
         self.list_chip_rows[kind] = (title_row, title_label, holder)
@@ -318,6 +325,12 @@ class ModListsMixin:
             chips[symbol].label = self.status_label(symbol)
         room = title_row.winfo_width() - title_label.winfo_reqwidth() - 16
         if kind == "active" and hasattr(self, "reset_pack_button") and self.reset_pack_button.winfo_manager():
+            compact_chips = sum(self.chip_width(chips[symbol], True) + 4 for symbol in shown)
+            reset_compact = room <= 1 or room < self.reset_pack_full_width + 10 + compact_chips
+            if reset_compact != self.reset_pack_compact:
+                self.reset_pack_compact = reset_compact
+                self.reset_pack_button.configure(text="↻" if reset_compact else "Reset to Progression",
+                                                 width=3 if reset_compact else 0)
             room -= self.reset_pack_button.winfo_reqwidth() + 10
         full = sum(self.chip_width(chips[symbol], False) + 4 for symbol in shown)
         compact = room <= 1 or full > room  # compact until the row has a real width
