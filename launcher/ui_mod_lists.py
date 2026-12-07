@@ -39,6 +39,13 @@ class ModListsMixin:
         active_ids = {row[3] for row in self.load_order_rows if row[3]}
         active_rows = [(row, by_item.get(row[3])) for row in self.load_order_rows]
         result = self.current_result
+        # Count the pack's entries, including DLC exclusions, against the actual load order.
+        # A verified replacement or merged provider satisfies its original pack entry.
+        pack_entries = (set(result.required) | set(result.dlc_excluded_items) | set(result.merged_items)) if result else set()
+        providers = {**result.merged_items, **result.replaced_items} if result else {}
+        pack_providers = pack_entries | {providers[item] for item in pack_entries if item in providers}
+        pack_unloaded = sum(item not in active_ids and providers.get(item) not in active_ids for item in pack_entries)
+        suppress_pack_issues = pack_unloaded <= 100
         installed = result.installed_ids if result else set()
         active_packages = {package.lower() for package in self.current_sort_result.package_ids} if result and self.current_sort_result else set()
         package_items = {package.lower(): item for item, package in result.installed_package_ids.items()
@@ -153,7 +160,9 @@ class ModListsMixin:
                 queued = queue_marks.get(provider_id) if item_id else None
                 if queued:
                     symbol, status_text = "waiting", queued
-                issues = issues_by_item.get(provider_id, ())
+                issues = (issues_by_item.get(provider_id, ())
+                          if active and not (suppress_pack_issues and
+                                             (item_id in pack_providers or provider_id in pack_providers)) else ())
                 dependency_text = "\n".join(f"Requires {name} ({state})" for name, state in issues)
                 if issues:
                     status_text += "\n" + dependency_text
@@ -358,7 +367,8 @@ class ModListsMixin:
             return
         title_row, title_label, holder = self.list_chip_rows[kind]
         counts, active = self.list_chip_counts.get(kind, {}), self.list_filters[kind]
-        shown = [symbol for symbol in self.CHIP_SYMBOLS if counts.get(symbol) or symbol in active]
+        shown = [symbol for symbol in self.CHIP_SYMBOLS if (kind == "active" or symbol != "dependency")
+                 and (counts.get(symbol) or symbol in active)]
         if len(shown) < 2 and not active:
             shown = []
         for symbol in shown:
@@ -392,7 +402,7 @@ class ModListsMixin:
 
     def toggle_symbol_filter(self, symbol: str, kind: str | None = None) -> str:
         """Filter one list by a status. Without a list, every list is filtered by it (or cleared of it)."""
-        kinds = [kind] if kind else list(self.list_filters)
+        kinds = [kind] if kind else (["active"] if symbol == "dependency" else list(self.list_filters))
         turn_on = not all(symbol in self.list_filters[key] for key in kinds)
         for key in kinds:
             if turn_on:

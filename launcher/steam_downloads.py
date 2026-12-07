@@ -594,19 +594,27 @@ class SteamDownloadTracker:
         with self.lock:
             changed = self._read_logs()
             pending = [download for download in self.items.values() if download.state in {"queued", "downloading", "waiting"}]
-            installed: set[str] | None = None
-            ready = {download.item_id for download in pending if self._files_ready(download.item_id)}
-            if ready:
-                try:
-                    installed = steam_workshop_records(self.workshop)[0] if steam_client_acf_path(self.workshop).is_file() else None
-                except (OSError, ValueError, IndexError, RecursionError):
-                    installed = None
+        # Folder trees can be large. Do not hold the tracker lock while reading them,
+        # so removing a queued item and reading progress remain responsive.
+        ready = {download.item_id for download in pending if self._files_ready(download.item_id)}
+        installed: set[str] | None = None
+        if ready:
+            try:
+                installed = steam_workshop_records(self.workshop)[0] if steam_client_acf_path(self.workshop).is_file() else None
+            except (OSError, ValueError, IndexError, RecursionError):
+                installed = None
+        staged_sizes = {download.item_id: folder_size(self.staging / download.item_id)
+                        for download in pending if download.item_id not in ready or
+                        (installed is not None and download.item_id not in installed)}
+        with self.lock:
+            pending = [download for download in pending if self.items.get(download.item_id) is download
+                       and download.state in {"queued", "downloading", "waiting"}]
             for download in pending:
                 if download.item_id in ready and (installed is None or download.item_id in installed):
                     download.state = "done"
                     changed = True
                     continue
-                staged = folder_size(self.staging / download.item_id)
+                staged = staged_sizes[download.item_id]
                 if staged != download.staged:
                     if download.staged >= 0 or staged > 0:
                         changed = True

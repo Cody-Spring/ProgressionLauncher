@@ -326,9 +326,13 @@ class DetailsMixin:
             return package, "missing", None
         metadata = result.metadata_for_display(item_id)
         name = metadata.name if metadata else package
-        active_ids = {row[3] for row in self.load_order_rows if row[3]}
-        active = item_id in active_ids or any(
-            old in active_ids for old, new in result.replaced_items.items() if new == item_id)
+        cached = getattr(self, "_detail_active_index", None)
+        if cached is None or cached[0] is not self.load_order_rows or cached[1] is not result:
+            active_ids = {row[3] for row in self.load_order_rows if row[3]}
+            active_providers = {new for old, new in result.replaced_items.items() if old in active_ids}
+            active_ids.update(active_providers)
+            cached = self._detail_active_index = (self.load_order_rows, result, active_ids)
+        active = item_id in cached[2]
         return name, "ok" if active else "inactive", item_id
 
     def jump_to_mod(self, item_id: str, name: str) -> None:

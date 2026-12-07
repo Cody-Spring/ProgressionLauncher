@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -176,31 +177,34 @@ def read_mod_metadata(mod_dir: Path, item_id: str) -> ModMetadata | None:
 _local_metadata_cache: dict[str, dict] | None = None
 _local_metadata_cache_dirty = False
 _local_metadata_cache_hits = 0
+_metadata_cache_lock = threading.RLock()
 
 
 def load_local_metadata_cache() -> dict[str, dict]:
     global _local_metadata_cache
-    if _local_metadata_cache is not None:
+    with _metadata_cache_lock:
+        if _local_metadata_cache is not None:
+            return _local_metadata_cache
+        try:
+            payload = json.loads(LOCAL_METADATA_CACHE_PATH.read_text(encoding="utf-8"))
+            entries = payload.get("entries", {})
+            _local_metadata_cache = entries if isinstance(entries, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            _local_metadata_cache = {}
         return _local_metadata_cache
-    try:
-        payload = json.loads(LOCAL_METADATA_CACHE_PATH.read_text(encoding="utf-8"))
-        entries = payload.get("entries", {})
-        _local_metadata_cache = entries if isinstance(entries, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        _local_metadata_cache = {}
-    return _local_metadata_cache
 
 
 def save_local_metadata_cache() -> None:
     global _local_metadata_cache_dirty
-    if not _local_metadata_cache_dirty:
-        return
-    LOCAL_METADATA_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    LOCAL_METADATA_CACHE_PATH.write_text(
-        json.dumps({"entries": load_local_metadata_cache()}, separators=(",", ":")),
-        encoding="utf-8",
-    )
-    _local_metadata_cache_dirty = False
+    with _metadata_cache_lock:
+        if not _local_metadata_cache_dirty:
+            return
+        LOCAL_METADATA_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LOCAL_METADATA_CACHE_PATH.write_text(
+            json.dumps({"entries": load_local_metadata_cache()}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        _local_metadata_cache_dirty = False
 
 
 def cached_mod_metadata(mod_dir: Path, item_id: str) -> ModMetadata | None:
@@ -217,7 +221,8 @@ def cached_mod_metadata(mod_dir: Path, item_id: str) -> ModMetadata | None:
     key = str(about_path.resolve())
     cached = cache.get(key)
     if isinstance(cached, dict) and cached.get("signature") == signature and cached.get("schema") == 2:
-        _local_metadata_cache_hits += 1
+        with _metadata_cache_lock:
+            _local_metadata_cache_hits += 1
         metadata = cached.get("metadata")
         if not isinstance(metadata, dict):
             return None
@@ -232,23 +237,24 @@ def cached_mod_metadata(mod_dir: Path, item_id: str) -> ModMetadata | None:
         )
 
     metadata = read_mod_metadata(mod_dir, item_id)
-    cache[key] = {
-        "schema": 2,
-        "signature": signature,
-        "metadata": (
-            {
-                "package_id": metadata.package_id,
-                "name": metadata.name,
-                "dependencies": list(metadata.dependencies),
-                "load_after": list(metadata.load_after),
-                "load_before": list(metadata.load_before),
-                "dependencies_by_version": metadata.dependencies_by_version,
-            }
-            if metadata
-            else None
-        ),
-    }
-    _local_metadata_cache_dirty = True
+    with _metadata_cache_lock:
+        cache[key] = {
+            "schema": 2,
+            "signature": signature,
+            "metadata": (
+                {
+                    "package_id": metadata.package_id,
+                    "name": metadata.name,
+                    "dependencies": list(metadata.dependencies),
+                    "load_after": list(metadata.load_after),
+                    "load_before": list(metadata.load_before),
+                    "dependencies_by_version": metadata.dependencies_by_version,
+                }
+                if metadata
+                else None
+            ),
+        }
+        _local_metadata_cache_dirty = True
     return metadata
 
 
@@ -286,12 +292,18 @@ def scan_mod_folder(root_path: Path, *, include_custom: bool = False,
     if folder_snapshot is not None:
         root_key = mod_folder_key(root_path)
         folder_snapshot.update((root_key, child.name) for child in children)
-    for child in children:
-        if child.name.startswith("."):
-            continue
-        if not child.name.isdigit() and not include_custom:
-            continue
-        metadata = cached_mod_metadata(child, child.name)
+    candidates = [child for child in children
+                  if not child.name.startswith(".") and (child.name.isdigit() or include_custom)]
+    # Resolve and parse independent About.xml files concurrently. Keep the original
+    # directory order when selecting duplicate package IDs. Load the shared cache
+    # before starting workers so they all update the same dictionary.
+    load_local_metadata_cache()
+    if len(candidates) >= 50:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            metadata_list = list(executor.map(lambda child: cached_mod_metadata(child, child.name), candidates))
+    else:
+        metadata_list = [cached_mod_metadata(child, child.name) for child in candidates]
+    for child, metadata in zip(candidates, metadata_list):
         if metadata is None and child.name.isdigit() and not folder_has_files(child):
             continue  # An empty folder tree Steam left behind after an unsubscribe.
         if preview_metadata is not None:
@@ -358,7 +370,7 @@ def remembered_dlc_metadata(missing: set[str], mod_roots: tuple[Path, Path]) -> 
     remembered = {}
     roots = {path.resolve() for path in mod_roots}
     parent_matches: dict[Path, bool] = {}
-    for path_text, entry in load_local_metadata_cache().items():
+    for path_text, entry in list(load_local_metadata_cache().items()):
         path = Path(path_text)
         if len(path.parents) < 3:
             continue
@@ -463,7 +475,7 @@ def remembered_workshop_packages(item_ids) -> dict[str, str]:
     wanted, found = set(item_ids), {}
     if not wanted:
         return found
-    for path_text, entry in load_local_metadata_cache().items():
+    for path_text, entry in list(load_local_metadata_cache().items()):
         path = Path(path_text)
         if len(path.parents) < 2 or path.parents[1].name not in wanted:
             continue
@@ -527,7 +539,7 @@ def resolve_workshop_replacements(required, package_ids, ready_ids, always_enabl
         return replaced, titles, expected
     roots = {root.resolve() for root in mod_roots}
     parent_matches: dict[Path, bool] = {}
-    for path_text, entry in load_local_metadata_cache().items():
+    for path_text, entry in list(load_local_metadata_cache().items()):
         path = Path(path_text)
         if len(path.parents) < 3:
             continue

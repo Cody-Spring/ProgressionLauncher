@@ -171,6 +171,8 @@ def unloadable_kept_on_message(result: ScanResult, item_ids: set[str]) -> str:
     missing_names = False
     for item_id in sorted(item_ids, key=mod_item_sort_key):
         title = result.display_mod_name(item_id)
+        if item_id.isdigit() and title != f"Workshop mod {item_id}":
+            title = f"{title} ({item_id})"
         missing_names |= title.startswith("Unknown local mod")
         choice = "moved to Active" if item_id in result.moved_active_ids else "pinned to always load"
         if item_id not in result.installed_ids:

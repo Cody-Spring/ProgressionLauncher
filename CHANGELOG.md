@@ -2,6 +2,9 @@
 
 ## Changes from Original
 
+- Scan large mod libraries faster by reading mod metadata concurrently while retaining cached metadata and folder ordering.
+- Open the save picker while save headers load in the background and keep download queue actions responsive during staging-folder checks.
+- Keep PLAY NOW visible at the minimum window width when pack updates are found, and avoid rebuilding the mod lists twice during a successful launch.
 - Fix "Couldn't reach Steam" on first launch with the Linux build on Fedora, Arch, SteamOS, openSUSE and other non-Ubuntu distributions. The build couldn't find the system's list of trusted certificates, so every Steam and GitHub request failed. It now uses the distribution's own list, like the Mac build does.
 - Download local mods with several SteamCMD processes at once (Settings > Advanced > Parallel SteamCMD downloads, default 4). Extra SteamCMD copies are set up once from Valve in the launcher's data folder, take batches from one queue and download into the same Mods folder. A copy that can't run hands its mods to the others. Progress now counts each mod as Steam's log reports it finished.
 - SteamCMD downloads: the biggest mods go first, and a mod over 600 MB gets a SteamCMD of its own, requested enough times that SteamCMD's 5-minute wait doesn't cancel it at "quit". Before, a large mod such as Progression: Soundtrack (5 GB) held up the mods queued behind it, then was "retried" from scratch. A part-finished or previously downloaded mod goes back to the SteamCMD copy that knows it, which resumes it or fetches only what changed. A SteamCMD timeout no longer counts as a failure when Steam's log says the mod finished. The status line names the mod Steam is actually downloading.

@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_ID = "294100"
 APP_NAME = "Progression Launcher"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 # Check Progression's collections in the background when the launcher opens.
 AUTO_PACK_CHECK = True
 # Rescan the lists when a mod folder appears in or disappears from the Workshop or Mods folder.
@@ -100,5 +100,5 @@ UPDATE_READY_ENV = "PROGRESSION_UPDATE_READY"
 
 
 PACK_BUTTON_IDLE_TEXT = "Look for Progression updates"
-PACK_BUTTON_FOUND_TEXT = "Progression updates found! Click to review"
-HOMEBREW_BUTTON_FOUND_TEXT = "Homebrew updates found! Click to review"
+PACK_BUTTON_FOUND_TEXT = "Progression updates found"
+HOMEBREW_BUTTON_FOUND_TEXT = "Homebrew updates found"

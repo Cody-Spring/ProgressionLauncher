@@ -671,9 +671,6 @@ class TasksMixin:
     def play_now(self) -> None:
         auto_update = self.auto_update_on_launch.get()
         missing_action = self.missing_mods_action.get()
-        workshop = Path(self.workshop_path.get())
-        game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
-
         def worker() -> None:
             old_env = os.environ.get("STEAMCMD")
             try:
@@ -682,6 +679,8 @@ class TasksMixin:
                                "Close RimWorld before restoring the live profile or starting another session."))
                     return
                 self.auto_detect_invalid_paths()
+                workshop = Path(self.workshop_path.get())
+                game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
                 steamcmd = self.steamcmd_path.get().strip()
                 if steamcmd:
                     os.environ["STEAMCMD"] = steamcmd
@@ -728,8 +727,11 @@ class TasksMixin:
                         "Try downloading them again, or check the Local Mods folder in Settings > File Locations."
                     )
                 self.current_result = result
-                self.after(0, lambda: self.render_result(result))
-                sort_result = prepare_live_launch_config(result, self.progress, allow_missing=launch_without)
+                try:
+                    sort_result = prepare_live_launch_config(result, self.progress, allow_missing=launch_without)
+                except (RuntimeError, OSError):
+                    self.after(0, lambda: self.render_result(result))
+                    raise
                 self.current_result = result
                 self.current_sort_result = sort_result
                 self.after(0, lambda: self.render_result(result, sort_result))

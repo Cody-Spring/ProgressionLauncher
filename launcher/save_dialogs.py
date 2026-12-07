@@ -112,6 +112,8 @@ class SavePickerDialog(tk.Toplevel):
         self.app = app
         self.folder = folder
         self.result: Path | None = None
+        self.load_future = saves if hasattr(saves, "done") else None
+        saves = [] if self.load_future else saves
         self.entries = saves
         self.rows: list[dict] = []
         self.selected: dict | None = None
@@ -127,14 +129,14 @@ class SavePickerDialog(tk.Toplevel):
 
         ttk.Label(body, text="Pick a save", style="Title.TLabel").grid(row=0, column=0, sticky="w")
         where = f"{plural(len(saves), 'save')} in {folder}" if saves else f"No saves found in {folder}."
-        ttk.Label(body, text=where, style="Muted.TLabel", wraplength=620, justify="left").grid(
+        self.where_label = ttk.Label(body, text="Loading saves..." if self.load_future else where, style="Muted.TLabel", wraplength=620, justify="left")
+        self.where_label.grid(
             row=1, column=0, sticky="nw", pady=(2, 10))
         bar = ttk.Frame(body)
         bar.grid(row=1, column=0, sticky="se", pady=(2, 10))
         self.search_entry = add_search_box(bar, self.search, "Search saves", width=24)
-        if saves:
-            self.search_entry.pack(side="right")
-            self.search.trace_add("write", lambda *_args: self.apply_search())
+        self.search_entry.pack(side="right")
+        self.search.trace_add("write", lambda *_args: self.apply_search())
 
         self.panel = ScrollPanel(body, width=640)
         self.panel.grid(row=2, column=0, sticky="nsew")
@@ -144,6 +146,8 @@ class SavePickerDialog(tk.Toplevel):
                               text="No saves here. Use Browse to pick one from another folder." if not saves
                               else "No saves match your search.")
         if not saves:
+            if self.load_future:
+                self.empty.configure(text="Loading saves...")
             self.empty.grid(row=0, column=0, sticky="w", padx=14, pady=14)
         self.panel.size_to_rows(150, 440)
 
@@ -169,6 +173,40 @@ class SavePickerDialog(tk.Toplevel):
             self.grab_set()
         except tk.TclError:
             pass
+        if self.load_future:
+            self.after(20, lambda: self.finish_loading(differences, game_version))
+
+    def finish_loading(self, differences, game_version: str) -> None:
+        if not self.load_future.done():
+            self.after(20, lambda: self.finish_loading(differences, game_version))
+            return
+        try:
+            saves = self.load_future.result()
+        except Exception:
+            self.where_label.configure(text="Could not load saves. Use Browse to pick a save.")
+            self.empty.configure(text="Could not load saves.")
+            self.load_future = None
+            return
+        self.entries = saves
+        self.where_label.configure(text=f"{plural(len(saves), 'save')} in {self.folder}" if saves else f"No saves found in {self.folder}.")
+        self.empty.configure(text="No saves match your search." if saves else "No saves here. Use Browse to pick one from another folder.")
+        self.add_loaded_rows(0, differences, game_version)
+
+    def add_loaded_rows(self, start: int, differences, game_version: str) -> None:
+        end = min(start + 20, len(self.entries))
+        for entry in self.entries[start:end]:
+            self.add_row(entry, differences, game_version)
+        position = self.panel.canvas.yview()[0]
+        self.apply_search()
+        self.panel.canvas.yview_moveto(position)
+        if self.selected is None:
+            readable = next((row for row in self.rows if row["visible"] and row["entry"].mods is not None), None)
+            self.select(readable)
+        if end < len(self.entries):
+            self.after(1, lambda: self.add_loaded_rows(end, differences, game_version))
+        else:
+            self.load_future = None
+            self.panel.size_to_rows(150, 440)
 
     def add_row(self, entry: "SaveFile", differences, game_version: str) -> None:
         line = len(self.rows)

@@ -50,7 +50,7 @@ class LayoutMixin:
                                                          "completed mods are saved before stopping. "
                                                          "Start again any time to download the rest.")
         # Stop downloads takes this button's place while SteamCMD runs (it can't be used then anyway).
-        self.local_updates_button = ttk.Button(header_buttons, text="Check local mod updates",
+        self.local_updates_button = ttk.Button(header_buttons, text="Local mod updates",
                                                command=self.check_local_updates_clicked, style="Compact.TButton")
         self.local_updates_button.pack(side="left", padx=(0, 5))
         HoverTooltip(self.local_updates_button, lambda: "Compare the mods in your local Mods folder with the Steam Workshop, "

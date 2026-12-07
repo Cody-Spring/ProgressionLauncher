@@ -499,7 +499,7 @@ class LoadOrderMixin:
         result, choices = ready
         folder = rimworld_saves_folder(Path(self.mods_config_path.get().strip() or result.mods_config_path))
         game_version = result.game_version or ""
-        picker = SavePickerDialog(self, folder, list_saves(folder),
+        picker = SavePickerDialog(self, folder, background_read(list_saves, folder),
                                   lambda mods: plan_save_mod_list(result, mods, choices).change_count, game_version)
         self.wait_window(picker)
         if not picker.result:
