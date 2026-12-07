@@ -1,15 +1,12 @@
 """Resolve retired uploads and recover from unknown unavailable items explicitly."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch
 from types import SimpleNamespace
 
-spec = importlib.util.spec_from_file_location('launcher_replacement_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_replacement_test')
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)

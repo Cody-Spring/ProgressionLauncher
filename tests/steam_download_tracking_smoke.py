@@ -1,16 +1,14 @@
 """Steam download tracking: after a subscribe, the launcher follows Steam's own logs and staging folder,
 keeps spinning while Steam downloads, shows progress, waits out Steam's pauses, and reports real errors."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_download_tracking_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_download_tracking_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 
@@ -261,5 +259,31 @@ with tempfile.TemporaryDirectory() as temp:
         assert 'Steam finished downloading Big Mod (777).' in log, log[-800:]
         assert not errors, errors
         ui.destroy()
+
+# A slow staging-folder walk must not block queue changes or publish a dropped item.
+with tempfile.TemporaryDirectory() as temp:
+    tracker = app.SteamDownloadTracker(Path(temp) / 'steamapps/workshop/content/294100', log_dirs=[])
+    tracker.add(['123'])
+    entered, release, dropped = threading.Event(), threading.Event(), threading.Event()
+    def slow_size(_folder):
+        entered.set()
+        assert release.wait(5)
+        return 100
+    with patch.object(app, 'folder_size', side_effect=slow_size):
+        worker = threading.Thread(target=tracker.poll)
+        worker.start()
+        assert entered.wait(5)
+        def drop_item():
+            tracker.drop(['123'])
+            dropped.set()
+        dropper = threading.Thread(target=drop_item)
+        dropper.start()
+        try:
+            assert dropped.wait(2), 'Queue removal blocked on the staging scan'
+        finally:
+            release.set()
+            worker.join(5)
+            dropper.join(5)
+        assert tracker.items['123'].state == 'dropped'
 
 print('Steam download tracking smoke passed: follows Steam\'s logs and staging, waits out pauses, reports errors, keeps spinning')

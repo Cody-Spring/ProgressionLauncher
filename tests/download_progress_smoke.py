@@ -1,15 +1,13 @@
 """SteamCMD output remains responsive during silent downloads and carriage-return updates."""
-import importlib.util
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('download_progress_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('download_progress_test')
 
 # Real pipe: silence must produce status events while the child is still alive.
 code = "import time; print('Connecting to Steam...', flush=True); time.sleep(.25); print('Downloading item 12345678 ...', flush=True); print('25%\\r50%\\r', end='', flush=True)"
@@ -36,6 +34,9 @@ with tempfile.TemporaryDirectory() as folder:
     about = local / '12345678' / 'About'
     about.mkdir(parents=True)
     (about / 'About.xml').write_text('<ModMetaData><packageId>test.download</packageId></ModMetaData>')
+    staged_about = root / 'steamapps' / 'workshop' / 'content' / '294100' / '12345678' / 'About'
+    staged_about.mkdir(parents=True)
+    (staged_about / 'About.xml').write_text('<ModMetaData><packageId>test.download</packageId></ModMetaData>')
     result = app.ScanResult.__new__(app.ScanResult)
     result.required = {'12345678': app.WorkshopItem('Core', '12345678', 'Example Mod')}
     result.local_mods_path = local

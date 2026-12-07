@@ -1,14 +1,11 @@
 """A verified merger can satisfy a retired pack item; unknown missing items cannot."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch, Mock
 
-spec = importlib.util.spec_from_file_location('progressor_merged_test', Path(__file__).resolve().parents[1]/'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('progressor_merged_test')
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)

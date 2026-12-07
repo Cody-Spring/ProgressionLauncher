@@ -1,7 +1,5 @@
 """Startup Progression update check: spinner, found state, changes dialog and apply."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch
 
@@ -15,10 +13,9 @@ def dialog_button(dialog, label):
             return widget
     raise AssertionError(f'No {label} button')
 
-spec = importlib.util.spec_from_file_location('launcher_pack_check_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_pack_check_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 app.STEAM_REMOVAL_WAIT_SECONDS = 0.5  # The fake Steam never removes anything itself.
@@ -75,7 +72,7 @@ with tempfile.TemporaryDirectory() as temp:
         # Changes found: button says so; clicking opens the dialog instead of scanning.
         ui.finish_pack_update_check(new, None)
         ui.update()
-        assert button.cget('text') == 'Progression updates found! Click to review'
+        assert button.cget('text') == 'Progression updates found'
         assert ui.pending_pack_items is new
         with patch.object(ui, 'start_scan') as scan:
             ui.pack_update_button_clicked()
@@ -96,10 +93,12 @@ with tempfile.TemporaryDirectory() as temp:
             'Only the bulk buttons with work show: nothing installed to remove'
         assert {'Apply update', 'Not now'} == {dialog.apply_button.cget('text'), dialog.later_button.cget('text')}
         assert not dialog.search_entry.winfo_manager(), 'Short lists have no search box'
-        assert rows['2'].widgets == {} and dialog.sections[0]['toggle'].cget('text').startswith('1 not installed'), \
-            'Mods with nothing to do fold into one line'
+        toggle = dialog.sections[0]['toggle']
+        assert toggle.cget('text').startswith('1 not installed') and toggle.cget('text').endswith('\u25be'), \
+            'Mods with nothing to do sit under one line'
+        assert rows['2'].widgets and rows['2'].widgets['text'].winfo_manager(), 'They start unfolded'
         dialog.toggle_idle(dialog.sections[0])
-        assert rows['2'].widgets and rows['2'].widgets['text'].winfo_manager(), 'Clicking the line shows them'
+        assert not dialog.sections[0]['idle_frame'].winfo_manager(), 'Clicking the line folds them away'
 
         # Not now keeps the found state and the old pack.
         dialog_button(dialog, 'Not now').invoke()
@@ -256,6 +255,9 @@ with tempfile.TemporaryDirectory() as temp:
         for item in many:
             (workshop / item.item_id / 'About').mkdir(parents=True)
             (workshop / item.item_id / 'About' / 'About.xml').write_text('<ModMetaData/>')
+        # Tk on Windows keeps transient dialogs hidden while their owner is withdrawn.
+        ui.deiconify()
+        ui.update()
         big = ui.show_pack_changes_dialog([], many, applied=True)
         ui.update()
         assert big.search_entry.winfo_manager(), 'Long lists get a search box'

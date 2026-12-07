@@ -1,12 +1,11 @@
 """DLC filtering must cover hard dependency chains without deleting user choices."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch
 
-spec=importlib.util.spec_from_file_location('progressor_dlc_test',Path(__file__).resolve().parents[1]/'progressor.py')
-app=importlib.util.module_from_spec(spec);sys.modules[spec.name]=app;spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('progressor_dlc_test')
 
 with tempfile.TemporaryDirectory() as folder:
     root=Path(folder); local=root/'Game/Mods'; workshop=root/'Workshop'
@@ -22,7 +21,7 @@ with tempfile.TemporaryDirectory() as folder:
     mod('10000001','test.direct',(royalty,))
     mod('10000002','test.transitive',('test.direct',))
     mod('10000003','test.cycle.a',('test.cycle.b',odyssey))
-    mod('10000004','test.cycle.b',('test.cycle.a',))
+    mod('10000004','test.cycle.b',('test.cycle.a',royalty))
     mod('10000005','test.optional',extra=f'<loadAfter><li>{anomaly}</li></loadAfter>')
     mod('10000006','test.anomaly',(anomaly,))
     mod('10000007','test.remembered',(anomaly,))
@@ -38,6 +37,7 @@ with tempfile.TemporaryDirectory() as folder:
     # Leave a known requirement in the metadata cache, but remove its installed copy.
     (local/'10000007/About/About.xml').unlink()
     filtered=scan(app.DLC_PACKAGES)
+    assert filtered.dlc_exclusions['10000003'] == filtered.dlc_exclusions['10000004'] == tuple(sorted((royalty, odyssey)))
     assert set(filtered.dlc_exclusions)=={'10000001','10000002','10000003','10000004','10000006','10000007','10000008',addon},filtered.dlc_exclusions
     assert '10000005' in filtered.ready_ids, 'Optional load order must not become a hard requirement'
     assert not app.download_target_ids(filtered), 'Previously known missing DLC mods must not be downloaded'

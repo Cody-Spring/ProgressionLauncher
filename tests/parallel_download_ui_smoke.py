@@ -1,18 +1,15 @@
 """Launcher window: the parallel downloads setting, Stop downloads, quitting while SteamCMD runs, and
 Check local mods for updates."""
-import importlib.util
 import os
-import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('parallel_download_ui_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('parallel_download_ui_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 
@@ -71,6 +68,12 @@ with tempfile.TemporaryDirectory() as temp:
                 ui.save_configured_paths()
                 assert app.load_settings()['steamcmd_workers'] == 6
                 assert app.steamcmd_worker_count() == 6
+                ui.steamcmd_workers.set('')
+                ui.save_configured_paths()
+                assert ui.steamcmd_workers.get() == app.DEFAULT_STEAMCMD_WORKERS
+                ui.steamcmd_workers.set('invalid')
+                ui.save_configured_paths()
+                assert ui.steamcmd_workers.get() == app.DEFAULT_STEAMCMD_WORKERS
                 ui.hide_settings()
 
                 # Stop downloads shows only while a SteamCMD run is going, and stops it.

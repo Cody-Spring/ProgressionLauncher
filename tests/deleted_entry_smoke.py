@@ -1,14 +1,11 @@
 """Collection entries Steam reports as deleted are remembered, not listed and not required."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_deleted_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_deleted_test')
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)

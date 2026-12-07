@@ -1,18 +1,15 @@
 """Unsubscribe and Delete goes by Steam's install record: the Workshop copy is only deleted once
 appworkshop_294100.acf no longer lists the mod. Deleting earlier left Steam thinking the mod was
 installed, so it rebuilt an empty folder that needed a re-subscribe."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_record_removal_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_record_removal_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 

@@ -1,17 +1,14 @@
 """Steam queue: Steam actions clicked while one runs wait in a queue, same-kind clicks run as one batch,
 the later choice for a mod wins, queued mods are marked, and Unsubscribe and Delete can stop asking."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_steam_queue_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_steam_queue_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 app.STEAM_REMOVAL_WAIT_SECONDS = 0.2

@@ -1,5 +1,4 @@
 """Exercise Linux platform behavior without Steam, network, or launching the game."""
-import importlib.util
 import io
 import os
 from pathlib import Path
@@ -9,10 +8,9 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_linux_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_linux_test')
 host_platform = sys.platform
 
 with tempfile.TemporaryDirectory() as temp:
@@ -85,4 +83,15 @@ with tempfile.TemporaryDirectory() as temp:
     with patch.object(app.sys, 'platform', 'darwin'), patch.object(app.subprocess, 'Popen') as launch:
         app.open_folder(root)
         assert launch.call_args.args[0] == ['open', str(root)]
-print('Linux Steam/XDG/Flatpak paths, SteamCMD archive and redirect, wrapper handling, process guard, scan and folder actions passed')
+# The bundled OpenSSL looks only in Ubuntu's /usr/lib/ssl: elsewhere, use the distribution's own certificate list.
+no_defaults = SimpleNamespace(cafile=None, capath=None)
+fedora = '/etc/pki/tls/certs/ca-bundle.crt'
+with patch.object(app.sys, 'platform', 'linux'), patch.dict(os.environ, clear=True), \
+        patch('ssl.get_default_verify_paths', return_value=no_defaults), patch('os.path.isfile', lambda path: path == fedora):
+    app.use_system_certificates()
+    assert os.environ.get('SSL_CERT_FILE') == fedora
+with patch.object(app.sys, 'platform', 'linux'), patch.dict(os.environ, clear=True), \
+        patch('ssl.get_default_verify_paths', return_value=SimpleNamespace(cafile='/usr/lib/ssl/cert.pem', capath=None)):
+    app.use_system_certificates()
+    assert 'SSL_CERT_FILE' not in os.environ, 'A working default certificate list is left alone'
+print('Linux Steam/XDG/Flatpak paths, SteamCMD archive and redirect, wrapper handling, process guard, scan, folder actions and system certificates passed')

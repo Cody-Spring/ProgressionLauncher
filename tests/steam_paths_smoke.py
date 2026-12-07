@@ -1,16 +1,14 @@
 """Steam on another drive: find it through the registry, use RimWorld's Mods folder beside the Workshop
 folder, and never try to build RimWorld's folders from scratch (Access is denied in Program Files)."""
-import importlib.util
 from pathlib import Path
 import sys
 import tempfile
 import types
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_steam_paths_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_steam_paths_test')
 
 # The registry gives Steam's own install folder, wherever it is.
 values = {r"Software\Valve\Steam": "E:/Steam"}

@@ -1,14 +1,11 @@
 """Mods installed from the Workshop and locally list once, and the chosen copy reaches ModsConfig.xml."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_source_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_source_test')
 app.AUTO_PACK_CHECK = False
 
 with tempfile.TemporaryDirectory() as temp:

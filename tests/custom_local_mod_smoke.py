@@ -1,13 +1,11 @@
 """Exercise a named addon through scan, pin, sort, freeze and stage."""
-import importlib.util
 from pathlib import Path
 import sys
 import tempfile
 
-spec = importlib.util.spec_from_file_location('progressor_custom_smoke', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('progressor_custom_smoke')
 
 
 def write_mod(path, package, after='', name=None):
@@ -69,4 +67,19 @@ with tempfile.TemporaryDirectory() as temp:
     assert custom_id in app.active_mod_item_ids(result)
     for bad_id in ('../oops', 'local.../../oops', 'C:\\oops', 'local.bad', ''):
         assert not app.valid_mod_item_id(bad_id)
+# Large folders use concurrent metadata reads, retaining IDs and invalidating changed files.
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    app.LOCAL_METADATA_CACHE_PATH = root / 'metadata.json'
+    for number in range(80):
+        about = root / str(10000000 + number) / 'About'
+        about.mkdir(parents=True)
+        (about / 'About.xml').write_text(f'<ModMetaData><packageId>test.mod{number}</packageId></ModMetaData>')
+    ids, packages, paths = app.scan_mod_folder(root)
+    assert len(ids) == 80 and packages['10000000'] == 'test.mod0'
+    about = paths['10000000'] / 'About' / 'About.xml'
+    about.write_text('<ModMetaData><packageId>test.changed.package</packageId></ModMetaData>')
+    ids2, packages2, paths2 = app.scan_mod_folder(root)
+    assert ids2 == ids and paths2 == paths and packages2['10000000'] == 'test.changed.package'
+
 print('Custom local mod scan, pin, sort and ID checks passed')

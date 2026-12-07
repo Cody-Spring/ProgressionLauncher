@@ -1,16 +1,13 @@
-"""Refresh button, mod folder watching, and the separate Save and Sort buttons."""
-import importlib.util
+"""Refresh button, mod folder watching, and the Save button (the Sort button is gone)."""
 from pathlib import Path
 import shutil
-import sys
 import tempfile
 import time
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_refresh_watch_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_refresh_watch_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 
@@ -104,9 +101,9 @@ with tempfile.TemporaryDirectory() as temp:
         check_folders(); check_folders()
         assert load.call_count == 2
 
-        # Save writes ModsConfig.xml; Sort only re-sorts.
-        assert ui.save_button.cget('text') == 'Save' and ui.sort_button.cget('text') == 'Sort'
-        assert ui.save_button.winfo_manager() and ui.sort_button.winfo_manager()
+        # Save writes ModsConfig.xml. Sort, Apply & sort and the Undo button are gone.
+        assert ui.save_button.cget('text') == 'Save' and ui.save_button.winfo_manager()
+        assert not hasattr(ui, 'sort_button') and not hasattr(ui, 'sort_mod_list')
         assert not hasattr(ui, 'apply_button') and not hasattr(ui, 'undo_button'), 'Apply & sort and the Undo button are gone'
 
         def run_now(_message, target):
@@ -114,11 +111,7 @@ with tempfile.TemporaryDirectory() as temp:
             ui.update()
 
         with patch.object(ui, 'run_busy_worker', side_effect=run_now), patch.object(app.messagebox, 'showinfo') as info:
-            before = ui.current_sort_result
-            ui.sort_button.invoke()
-            assert not config.exists(), 'Sort does not write ModsConfig.xml'
-            assert ui.current_sort_result is not before and ui.current_sort_result.package_ids == before.package_ids
-            assert 'the order did not change' in log_text()
+            assert not config.exists()
             assert ui.pending_label.cget('text') == '● Not saved yet'
             ui.save_button.invoke()
             assert config.exists() and 'test.alpha' in config.read_text().lower(), 'Save writes ModsConfig.xml'
@@ -147,4 +140,4 @@ with tempfile.TemporaryDirectory() as temp:
         assert not errors, errors
         ui.destroy()
 
-print('refresh, folder watch, save and sort smoke passed')
+print('refresh, folder watch and save smoke passed')

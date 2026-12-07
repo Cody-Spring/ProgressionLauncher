@@ -1,6 +1,5 @@
 """Check update channels, verified downloads, and the Windows restart helper."""
 import hashlib
-import importlib.util
 import io
 import os
 from pathlib import Path
@@ -11,10 +10,9 @@ import tempfile
 import time
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("update_smoke", Path(__file__).resolve().parents[1] / "progressor.py")
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher("update_smoke")
 
 
 def release(tag, *names, draft=False, prerelease=False):

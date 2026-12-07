@@ -1,5 +1,4 @@
 """Steam subscribe helper: runs a fake Steam library in a helper process (needs a C compiler; skipped without one)."""
-import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,10 +6,9 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_steam_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_steam_test')
 app.AUTO_PACK_CHECK = False
 app.STEAM_REMOVAL_WAIT_SECONDS = 0.5  # The fake Steam never removes anything itself.
 

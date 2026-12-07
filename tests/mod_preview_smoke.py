@@ -1,13 +1,13 @@
 """Exercise the real selection debounce, image cache and thumbnail publication."""
-import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import progressor as app
+from smoke_helpers import load_launcher
+
+app = load_launcher("mod_preview_test")
 
 app.AUTO_FOLDER_WATCH = app.AUTO_PACK_CHECK = False
 with tempfile.TemporaryDirectory() as temp:

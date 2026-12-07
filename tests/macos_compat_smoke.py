@@ -1,5 +1,4 @@
 import hashlib
-import importlib.util
 import io
 import os
 import zipfile
@@ -11,20 +10,11 @@ import tempfile
 import types
 import tarfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATH = REPO_ROOT / "progressor.py"
-
-
-def load_progressor():
-    spec = importlib.util.spec_from_file_location("progressor_macos_smoke", SOURCE_PATH)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+from smoke_helpers import load_launcher
 
 
 def write_mod(mod_dir: Path, package_id: str, name: str) -> None:
@@ -189,7 +179,7 @@ def check_mac_self_update(progressor, root: Path) -> None:
     assert_true(progressor.mac_app_bundle(executable) == bundle.resolve(), "The running .app was not found from its binary.")
     assert_true(progressor.mac_app_bundle(root / "progressor.py") is None, "A source checkout is not an .app.")
     assert_true(progressor.mac_update_blocker(bundle) == "", "A writable app in Applications can update itself.")
-    assert_true("Applications" in progressor.mac_update_blocker(Path("/private/var/folders/x/AppTranslocation/y/Progression Launcher.app")),
+    assert_true("Applications" in progressor.mac_update_blocker(PurePosixPath("/private/var/folders/x/AppTranslocation/y/Progression Launcher.app")),
                 "A translocated app should be told to move to Applications.")
 
     built = root / "built"
@@ -222,6 +212,10 @@ def check_mac_self_update(progressor, root: Path) -> None:
         except RuntimeError as exc:
             assert_true("checksum" in str(exc), "Checksum failure should say so.")
 
+    if os.name == "nt":
+        print("Skipping POSIX shell handoff on Windows; macOS update staging and checksum checks passed.")
+        return
+
     log = root / "launch.log"
     run_mac_handoff(progressor, bundle, staged, log)
     assert_true(log.read_text().strip() == "new ready=yes", f"The new app should start and confirm: {log.read_text()!r}")
@@ -243,7 +237,7 @@ def check_mac_self_update(progressor, root: Path) -> None:
 
 
 def main() -> int:
-    progressor = load_progressor()
+    progressor = load_launcher("progressor_macos_smoke")
     original_platform = progressor.sys.platform
     original_app_data_dir = progressor.app_data_dir
     original_urlopen = progressor.urllib.request.urlopen

@@ -1,14 +1,11 @@
 """Settings dialog: startup update check toggle and mod details panel side."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_settings_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_settings_test')
 
 
 def wait(ui, ms):
@@ -29,6 +26,7 @@ with tempfile.TemporaryDirectory() as temp:
     settings = app.load_settings()
     assert settings['check_pack_on_launch'] is True and settings['details_side'] == 'right', 'Defaults: check on launch, details on the right'
 
+    app.save_collection_cache({})  # The automatic update check follows an existing first-run cache.
     errors = []
     with patch.object(app.ProgressorApp, 'load_installed_on_startup'), patch.object(app.ProgressorApp, 'start_pack_update_check') as check:
         ui = app.ProgressorApp()

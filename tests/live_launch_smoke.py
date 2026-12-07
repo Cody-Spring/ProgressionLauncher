@@ -1,15 +1,13 @@
 """Exercise PLAY NOW without Tk, network, Steam or the game."""
-import importlib.util
+import contextlib
 from pathlib import Path
-import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('progressor_live_launch', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('progressor_live_launch')
 
 
 class Value:
@@ -29,6 +27,7 @@ class Harness:
         self.current_result = None
         self.current_sort_result = None
         self.update_count = 0
+        self.renders = []
     def auto_detect_invalid_paths(self): pass
     def progress(self, message): pass
     def scan_paths_with_required(self, required, progress): return self.result
@@ -36,7 +35,7 @@ class Harness:
         self.update_count += 1
         return result
     def after(self, delay, callback): callback()
-    def render_result(self, *args): pass
+    def render_result(self, *args): self.renders.append(args)
     def run_busy_worker(self, label, worker): worker()
 
 
@@ -74,6 +73,7 @@ with tempfile.TemporaryDirectory() as temp:
                     getattr(harness, button)()
                     launch.assert_called_once()
                 assert harness.update_count == int(auto_update)
+                assert len(harness.renders) == 1 and len(harness.renders[0]) == 2, "Successful launch renders once with its prepared sort"
         errors.assert_not_called()
         reset_config()
         with patch.object(app, 'write_mods_config', return_value=config), patch.object(app.webbrowser, 'open') as launch:
@@ -85,7 +85,8 @@ with tempfile.TemporaryDirectory() as temp:
         with patch.object(app.webbrowser, 'open') as launch:
             Harness(result, False).play_now()
             launch.assert_not_called()
-            assert 'Always Enabled' in errors.call_args.args[1]
+            assert 'Unknown local mod: pinned to always load' in errors.call_args.args[1]
+            assert 'local.missing' not in errors.call_args.args[1]
         result.always_enabled_ids.remove('local.missing')
     # PLAY NOW with a missing Progression mod: ask, or follow the saved choice.
     required2 = dict(required, **{'456': app.WorkshopItem('Core', '456', 'Missing mod')})
@@ -140,6 +141,19 @@ with tempfile.TemporaryDirectory() as temp:
         errors.reset_mock()
 
         harness = MissingHarness('subscribe')
+        repaired_workshop = root / 'RepairedWorkshop'
+        repaired_local = root / 'RepairedGame' / 'Mods'
+        def repair_paths():
+            harness.workshop_path.value = str(repaired_workshop)
+            harness.local_mods_path.value = str(repaired_local)
+        harness.auto_detect_invalid_paths = repair_paths
+        with patch.object(harness, 'subscribe_missing_before_launch', return_value=harness.result) as subscribe:
+            harness.play_now()
+        assert subscribe.call_args.args[2] == repaired_workshop
+        assert subscribe.call_args.args[3] == app.rimworld_game_root_from_mods_path(repaired_local)
+        errors.reset_mock()
+
+        harness = MissingHarness('subscribe')
         with patch.object(app, 'steam_ugc_request', return_value={'results': {}, 'user': 'Tester'}) as steam, patch.object(app.webbrowser, 'open') as launch:
             harness.play_now()
             launch.assert_not_called()
@@ -171,12 +185,13 @@ with tempfile.TemporaryDirectory() as temp:
 
     mixed = SimpleNamespace(required_order=['101', '102', '103', '104'],
                             local_steamcmd_ids={'101', '104'}, disabled_ids={'104'},
-                            always_enabled_ids=set(), missing_ids=['102'], unregistered_ids=[])
+                            always_enabled_ids=set(), missing_ids=['102'], unregistered_ids=[], local_mods_path=local)
     ui = SimpleNamespace(
         progress=lambda _: None, after=lambda _, fn: fn(),
         show_activity=lambda: None, steamcmd_path=SimpleNamespace(set=lambda _: None),
         save_configured_paths=lambda: None, update_busy_check_progress=lambda *_: None,
         update_busy_download_progress=lambda *_: None, scan_paths_with_required=lambda *_: mixed,
+        stoppable_downloads=lambda: contextlib.nullcontext(None),
     )
     with patch.object(app, 'fetch_remote_update_times', side_effect=[{'101': 2}, {'102': 2}]) as check, \
          patch.object(app, 'find_or_install_steamcmd', return_value=root / 'steamcmd'), \

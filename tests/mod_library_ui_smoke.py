@@ -1,15 +1,12 @@
 """Check list identity, selection and filtering using real withdrawn Tk widgets."""
-import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 import time
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('launcher_ui_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('launcher_ui_test')
 app.AUTO_PACK_CHECK = False
 app.AUTO_FOLDER_WATCH = False
 
@@ -255,7 +252,7 @@ with tempfile.TemporaryDirectory() as temp:
             ui.update_play_status(); assert ui.play_button.tone == 'blue'
         ui.update_play_status()
         shown = {kind: [symbol for symbol, chip in chips.items() if chip.winfo_manager()] for kind, chips in ui.list_chips.items()}
-        assert shown == {'active': ['check', 'game'], 'inactive': ['caution', 'disabled'], 'missing': []}, shown
+        assert shown == {'active': ['check', 'game', 'local'], 'inactive': ['caution', 'disabled', 'local'], 'missing': []}, shown
         assert ui.list_chips['inactive']['caution'].count == 1
         active_before = ui.tree.get_children()
         ui.toggle_symbol_filter('caution', 'inactive')
@@ -405,7 +402,8 @@ with tempfile.TemporaryDirectory() as temp:
         ui.set_pack_button_state('found')
         ui.update(); ui.update()
         assert not hasattr(ui, 'version_label') and ui.title() == 'Progression Launcher', 'No version in the header or title bar'
-        for widget in (ui.pack_update_button, ui.settings_button, ui.refresh_button, ui.save_button, ui.sort_button, ui.play_button):
+        for widget in (ui.pack_update_button, ui.settings_button, ui.refresh_button, ui.save_button,
+                       ui.import_list_button, ui.export_list_button, ui.play_button):
             assert widget.winfo_rootx() >= ui.winfo_rootx() and widget.winfo_rootx() + widget.winfo_width() <= ui.winfo_rootx() + ui.winfo_width(), widget
         assert ui.pack_update_button.winfo_width() >= ui.pack_update_button.winfo_reqwidth() - 2, 'Updates-found text is not clipped'
         assert int(ui.play_button.cget('width')) >= ui.PLAY_MIN_WIDTH
@@ -423,7 +421,7 @@ with tempfile.TemporaryDirectory() as temp:
         ui.withdraw()
         ui.set_busy('Checking mods')
         assert not ui.refresh_button.enabled
-        assert all(b.instate(['disabled']) for b in (ui.save_button, ui.sort_button))
+        assert all(b.instate(['disabled']) for b in (ui.save_button, ui.import_list_button, ui.export_list_button))
         ui.clear_busy()
         assert ui.refresh_button.enabled
         ui.update()

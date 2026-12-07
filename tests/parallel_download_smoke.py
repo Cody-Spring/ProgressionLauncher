@@ -1,5 +1,4 @@
 """Parallel SteamCMD downloads, Stop downloads, merged download records and the local mod update check."""
-import importlib.util
 import json
 import os
 import re
@@ -9,10 +8,9 @@ import threading
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-spec = importlib.util.spec_from_file_location('parallel_download_test', Path(__file__).resolve().parents[1] / 'progressor.py')
-app = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = app
-spec.loader.exec_module(app)
+from smoke_helpers import load_launcher
+
+app = load_launcher('parallel_download_test')
 
 
 def link_folder(link: Path, target: Path) -> None:
@@ -67,7 +65,7 @@ class FakeSteamCMD:
                     self.log(line)
                 if self.killed.wait(behaviour.get('seconds', self.world['seconds_per_mod'])):
                     return
-                about = self.world['mods'] / item / 'About'
+                about = Path(self.executable).parent / 'steamapps' / 'workshop' / 'content' / '294100' / item / 'About'
                 about.mkdir(parents=True, exist_ok=True)
                 (about / 'About.xml').write_text(f'<ModMetaData><packageId>test.{item}</packageId></ModMetaData>')
                 self.log(f'Download item {item} result : OK')
@@ -114,6 +112,7 @@ def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_mes
          patch.object(app, 'relocate_unregistered_workshop_mods'), \
          patch.object(app, 'prepare_steamcmd_local_download_root', return_value=mods), \
          patch.object(app, 'prepare_steamcmd_workers', return_value=list(executables)) as prepare, \
+         patch.object(app, 'terminate_staged_process', side_effect=lambda process: process.kill()), \
          patch.object(app.subprocess, 'Popen', side_effect=lambda args, **kw: FakeSteamCMD(world, args, **kw)):
         error = None
         try:
@@ -159,7 +158,9 @@ with tempfile.TemporaryDirectory() as folder:
     at_stop = {}
 
     def stop_after_three(message, world):
-        if 'SteamCMD progress: 3/' in message and not stop.is_set():
+        if 'Success. Downloaded item' in message:
+            at_stop['completed'] = at_stop.get('completed', 0) + 1
+        if at_stop.get('completed', 0) == 3 and not stop.is_set():
             at_stop['runs'] = len(world['runs'])
             stop.set()
 
@@ -168,9 +169,24 @@ with tempfile.TemporaryDirectory() as folder:
                                                      seconds_per_mod=0.2)
     assert isinstance(error, app.DownloadsStopped) and isinstance(error, app.SetupCancelled), error
     assert len(world['runs']) == at_stop['runs'], 'No SteamCMD starts after Stop'
-    assert world['kills'] >= 1 and world['active'] == 0
+    assert world['kills'] >= 1 and world['active'] == 0, 'Active staging processes should stop'
     finished = sum((root / 'stop' / 'Mods' / item / 'About' / 'About.xml').is_file() for item in targets)
     assert finished < len(targets) and f'{finished} of 60' in str(error), (finished, str(error))
+    assert finished >= 3, 'Mods completed before stopping are installed'
+    records = json.loads((root / 'stop' / '.Mods.progressor-installed.json').read_text())
+    assert all(item in records for item in targets if (root / 'stop' / 'Mods' / item).exists())
+
+    # Cancellation while an extra copy bootstraps ends setup without waiting for its 15-minute timeout.
+    cancelled = threading.Event()
+    process = Mock()
+    def interrupt_bootstrap(timeout):
+        cancelled.set()
+        raise app.subprocess.TimeoutExpired('steamcmd', timeout)
+    process.communicate.side_effect = interrupt_bootstrap
+    with patch.object(app.subprocess, 'Popen', return_value=process):
+        assert not app.bootstrap_steamcmd(root / 'steamcmd.exe', cancelled)
+    process.kill.assert_called_once()
+    process.wait.assert_called_once()
 
     # A 5 GB mod among small ones starts first, on a SteamCMD of its own, and is asked for enough times
     # that SteamCMD keeps waiting for it instead of cancelling it at "quit".
@@ -221,33 +237,6 @@ with tempfile.TemporaryDirectory() as folder:
     assert by_copy.get('w2', set()) & set(small), ('An idle SteamCMD helps with small mods', by_copy)
     assert set().union(*by_copy.values()) == {big, *small}
 
-    # Stopping never interrupts a commit into the Mods folder, and gives up waiting eventually.
-    log = root / 'content_log.txt'
-    log.write_text('[2026-01-01 00:00:00] AppID 294100 Workshop update changed : Running Update,Committing,\n')
-    start = log.stat().st_size
-    assert not app.steamcmd_committing(log, start), 'A commit logged before this batch is not this batch'
-    with log.open('a') as handle:
-        handle.write('[2026-01-01 00:00:01] AppID 294100 Workshop update changed : Running Update,Downloading,Staging,\n'
-                     '[2026-01-01 00:00:02] AppID 294100 Workshop update changed : Running Update,Committing,\n')
-    assert app.steamcmd_committing(log, start)
-    process, waits = Mock(), []
-    process.poll.return_value = None
-
-    def commit_finishes(_seconds):
-        waits.append(process.kill.called)
-        with log.open('a') as handle:
-            handle.write('[2026-01-01 00:00:03] AppID 294100 Workshop update changed : None\n')
-
-    app.stop_steamcmd_process(process, log, start, sleep=commit_finishes)
-    assert waits == [False] and process.kill.call_count == 1, 'Kill only after the commit ends'
-    with log.open('a') as handle:
-        handle.write('[2026-01-01 00:00:04] AppID 294100 Workshop update changed : Running Update,Committing,\n')
-    stuck, now = Mock(), [0.0]
-    stuck.poll.return_value = None
-    app.stop_steamcmd_process(stuck, log, start, sleep=lambda seconds: now.__setitem__(0, now[0] + 30),
-                              clock=lambda: now[0])
-    assert stuck.kill.call_count == 1 and now[0] >= app.STEAMCMD_COMMIT_WAIT_SECONDS
-
     # Download records: the configured SteamCMD plus copies linked to this Mods folder; newest wins.
     mods, other_mods = root / 'records' / 'Mods', root / 'records' / 'OtherMods'
     mods.mkdir(parents=True)
@@ -264,13 +253,13 @@ with tempfile.TemporaryDirectory() as folder:
         assert app.parse_steamcmd_update_times(None, mods) == {'1001': 300, '1003': 50}
         assert app.parse_steamcmd_update_times(main) == {'1001': 100, '1002': 500}, 'Without a Mods folder: as before'
 
-        # A copy linked to an earlier Mods folder is relinked; the old folder's mods are untouched.
+        # A copy linked to an earlier Mods folder moves to staging; the old folder's mods are untouched.
         keep = other_mods / '1004' / 'About' / 'About.xml'
         keep.parent.mkdir(parents=True)
         keep.write_text('<ModMetaData><packageId>keep.me</packageId></ModMetaData>')
         app.link_worker_to_mods(workers_root / 'worker-3', mods)
         content = workers_root / 'worker-3' / 'steamapps' / 'workshop' / 'content' / '294100'
-        assert content.resolve().samefile(mods.resolve())
+        assert content.is_dir() and not content.resolve().samefile(mods.resolve())
         assert keep.is_file(), 'Relinking must never delete what the old link pointed at'
         assert not app.steamcmd_acf_path(workers_root / 'worker-3').exists(), 'Old records describe the old folder'
         assert app.parse_steamcmd_update_times(main, mods) == {'1001': 300, '1002': 500, '1003': 50}
@@ -318,6 +307,39 @@ with tempfile.TemporaryDirectory() as folder:
         settings.write_text('{}')
         assert app.load_settings()['steamcmd_workers'] == app.DEFAULT_STEAMCMD_WORKERS
 
-print('Parallel downloads, biggest-first and large mods alone, timeouts Steam finished, the running download '
-      'named, mods routed to the SteamCMD that knows them, takeover from a broken copy, Stop downloads, '
-      'commit-safe stop, merged records, safe relinking, local update check and worker setting passed')
+
+# Failed and interrupted staged replacements preserve the installed copy.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    mods = root / 'Mods'
+    old = mods / '123' / 'About'
+    staged = root / 'staging' / '123' / 'About'
+    old.mkdir(parents=True)
+    staged.mkdir(parents=True)
+    (old / 'About.xml').write_text('<ModMetaData><packageId>old</packageId></ModMetaData>')
+    (staged / 'About.xml').write_text('<ModMetaData><packageId>new</packageId></ModMetaData>')
+    replace = os.replace
+    def fail_promotion(source, destination):
+        if Path(source).parent.name.startswith('.progressor-123-'):
+            raise OSError('simulated promotion failure')
+        return replace(source, destination)
+    with patch.object(app.os, 'replace', side_effect=fail_promotion):
+        try:
+            app.promote_staged_mod(staged.parent, mods, '123')
+            raise AssertionError('promotion should fail')
+        except OSError:
+            pass
+    assert app.read_package_id(mods / '123') == 'old'
+    assert app.read_package_id(staged.parent) == 'new'
+    backup = root / '.Mods.progressor-backups' / '123'
+    os.replace(mods / '123', backup)
+    app.recover_staged_replacements(mods)
+    assert app.read_package_id(mods / '123') == 'old'
+    app.promote_staged_mod(staged.parent, mods, '123')
+    assert app.read_package_id(mods / '123') == 'new'
+    assert app.read_package_id(staged.parent) == 'new', 'Keep the staged copy for SteamCMD records and resuming'
+    app.write_installed_records(mods, {'123': 10})
+    assert json.loads(app.installed_records_path(mods).read_text()) == {'123': 10}
+
+
+print('Parallel downloads, staged recovery, worker coordination and local update checks passed')
