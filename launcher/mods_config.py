@@ -169,21 +169,21 @@ def unloadable_kept_on_message(result: ScanResult, item_ids: set[str]) -> str:
     """Name each mod you chose to load that RimWorld can't load, and say why."""
     lines = []
     for item_id in sorted(item_ids, key=mod_item_sort_key):
-        item = result.required.get(item_id)
-        metadata = result.metadata_for_display(item_id) if item_id in result.item_paths else None
-        title = (item.title if item else "") or (metadata.name if metadata else "") or item_id
+        title = result.display_mod_name(item_id)
         choice = "moved to Active" if item_id in result.moved_active_ids else "pinned to always load"
         if item_id not in result.installed_ids:
-            reason = "it isn't installed. Subscribe to it or download a local copy"
+            reason = ("it isn't installed. Subscribe to it on Steam or download a local copy"
+                      if item_id.isdigit() else "its local folder is missing. Restore or reinstall the mod")
         elif item_id in result.unregistered_ids:
             reason = "only a Workshop folder Steam doesn't list is there. Subscribe to it again or download a local copy"
         else:
             reason = "its About.xml has no packageId, so RimWorld can't load it"
-        name = title if title == item_id else f"{title} ({item_id})"
-        lines.append(f"• {name}: {choice}, but {reason}.")
+        lines.append(f"• {title}: {choice}, but {reason}.")
     return ("Cannot launch: these mods are set to load, but RimWorld can't load them:\n"
             + "\n".join(lines)
-            + "\nFix them, or move them back to Inactive.")
+            + "\n\nRestore the mods, or find them in Inactive Mods and right-click them. "
+              "Choose Reset to Progression default for moved mods, or Unpin for pinned mods. "
+              "Then try Play Now again.")
 
 
 def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: bool = False) -> SortResult:

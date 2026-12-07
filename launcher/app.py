@@ -430,8 +430,8 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
             # SteamCMD would keep running on its own after the launcher closes, so stop it first.
             if not self.close_after_downloads:
                 if not messagebox.askyesno("SteamCMD is downloading",
-                                           "Stop the downloads and quit? Mods already downloaded are kept. A mod "
-                                           "being saved into your Mods folder finishes first, so this can take a moment.",
+                                           "Stop the downloads and quit? Completed mods are saved first, "
+                                           "so this may take a while.",
                                            icon="warning", parent=self):
                     return
                 self.close_after_downloads = True

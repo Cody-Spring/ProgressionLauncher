@@ -96,6 +96,9 @@ class ModListsMixin:
                 elif state in {"Missing", "Needs SteamCMD"}:
                     symbol = "missing"
                     status_text = "Missing · Not installed yet" if state == "Missing" else "Needs download · Steam has not made this copy loadable"
+                elif state == "Missing choice":
+                    symbol = "missing"
+                    status_text = "Missing · Restore the mod or right-click to clear its saved choice"
                 elif state in {"Always Disabled", "DLC excluded"}:
                     symbol = "disabled"
                     if state == "DLC excluded":

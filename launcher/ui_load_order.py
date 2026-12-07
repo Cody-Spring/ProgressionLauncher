@@ -331,6 +331,12 @@ class LoadOrderMixin:
             source = "Local" if item_id in result.local_steamcmd_ids or item_id in result.adopted_local_ids or not item_id.isdigit() else "Workshop"
             label = extra_mod_label(result, item_id)
             rows.append((state, source, label, item_id))
+        # Saved choices can outlive a removed local mod. Keep those entries accessible so
+        # the user can reset or unpin them instead of being blocked by an invisible choice.
+        orphaned = result.always_enabled_ids - result.installed_ids - set(result.required)
+        for item_id in sorted(orphaned, key=mod_item_sort_key):
+            rows.append(("Missing choice", "Workshop" if item_id.isdigit() else "Local",
+                         result.display_mod_name(item_id), item_id))
         # Subscribed mods outside the pack that Steam left empty: listed so you can re-subscribe.
         for item_id in sorted(result.broken_subscription_ids - set(result.required) - set(result.dlc_excluded_items)
                               - set(result.replaced_items) - result.installed_ids, key=mod_item_sort_key):
@@ -582,10 +588,9 @@ class LoadOrderMixin:
 
     def mod_change_name(self, item_id: str) -> str:
         if self.current_result:
-            item = self.current_result.required.get(item_id) or self.current_result.dlc_excluded_items.get(item_id)
-            if item and item.title: return item.title
-            metadata = self.current_result.metadata_for_display(item_id)
-            if metadata and metadata.name: return metadata.name
+            name = self.current_result.display_mod_name(item_id)
+            if name != 'Unknown local mod' and not name.startswith('Workshop mod '):
+                return name
         return getattr(self, "save_mod_titles", {}).get(item_id) or item_id
 
     def refresh_mod_overrides(self) -> None:

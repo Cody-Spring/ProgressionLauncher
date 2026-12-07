@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import json
 import os
 import re
 import subprocess
@@ -177,12 +178,25 @@ def parse_steamcmd_update_times(steamcmd_root: Path | None, local_mods_path: Pat
     """Each SteamCMD-downloaded mod's Workshop update time when it was downloaded. With local_mods_path,
     the parallel-download copies' records count too. Several SteamCMD installs can hold a record for
     one mod; the newest describes the files on disk, since each download replaces them."""
-    times = parse_workshop_update_times(steamcmd_acf_path(steamcmd_root)) if steamcmd_root else {}
+    marker = steamcmd_root / '.progressor-staged' if steamcmd_root else None
+    times = parse_workshop_update_times(steamcmd_acf_path(steamcmd_root)) if steamcmd_root and not (marker and marker.exists()) else {}
     for root in steamcmd_worker_roots(local_mods_path) if local_mods_path else []:
         for item_id, updated in parse_workshop_update_times(steamcmd_acf_path(root)).items():
             if updated > times.get(item_id, -1):
                 times[item_id] = updated
+    if local_mods_path:
+        try:
+            recorded = json.loads(installed_records_path(local_mods_path).read_text(encoding='utf-8'))
+            for item_id, updated in recorded.items():
+                if item_id.isdigit() and isinstance(updated, int):
+                    times[item_id] = max(updated, times.get(item_id, -1))
+        except (OSError, ValueError, AttributeError):
+            pass
     return times
+
+
+def installed_records_path(local_mods_path: Path) -> Path:
+    return local_mods_path.parent / f'.{local_mods_path.name}.progressor-installed.json'
 
 
 def steam_client_acf_path(workshop_path: Path) -> Path:

@@ -47,7 +47,7 @@ class LayoutMixin:
         self.stop_downloads_button = ttk.Button(header_buttons, text="Stop downloads", command=self.stop_downloads,
                                                 style="Compact.TButton", width=0)
         HoverTooltip(self.stop_downloads_button, lambda: "Stop the SteamCMD downloads. Mods already downloaded are kept; "
-                                                         "a mod being saved into your Mods folder finishes first. "
+                                                         "completed mods are saved before stopping. "
                                                          "Start again any time to download the rest.")
         # Stop downloads takes this button's place while SteamCMD runs (it can't be used then anyway).
         self.local_updates_button = ttk.Button(header_buttons, text="Check local mod updates",

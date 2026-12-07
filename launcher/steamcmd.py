@@ -8,6 +8,7 @@ import math
 import os
 import queue
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -296,39 +297,6 @@ def steamcmd_log_updates(positions: dict[Path, int], limit: int | None = 8) -> l
     return messages[-limit:] if limit else messages
 
 
-# SteamCMD downloads a mod into its staging folder, then commits (moves) the files into the mod's
-# folder, which is linked to RimWorld's Mods folder. Stopping it during a commit could leave a mod
-# half-replaced, so a stop waits for the commit to end. content_log.txt shows each state change.
-STEAMCMD_COMMIT_WAIT_SECONDS = 120
-_WORKSHOP_STATE = re.compile(r"AppID " + APP_ID + r" Workshop update changed : (.*)$")
-
-
-def steamcmd_committing(content_log: Path, start: int) -> bool:
-    """Whether SteamCMD's latest Workshop state, logged since `start`, is a commit into the mod folder."""
-    try:
-        with content_log.open("rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            handle.seek(max(start if size >= start else 0, size - 65536))
-            text = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return False
-    states = [found[1] for line in text.splitlines() if (found := _WORKSHOP_STATE.search(line.strip()))]
-    return bool(states) and "committing" in states[-1].lower()
-
-
-def stop_steamcmd_process(process, content_log: Path, start: int, *, sleep=time.sleep, clock=time.monotonic) -> None:
-    """End a SteamCMD process, but never in the middle of committing a mod's files."""
-    deadline = clock() + STEAMCMD_COMMIT_WAIT_SECONDS
-    while process.poll() is None and steamcmd_committing(content_log, start) and clock() < deadline:
-        sleep(0.2)
-    if process.poll() is None:
-        process.kill()
-    try:
-        process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        pass
-
-
 class DownloadsStopped(SetupCancelled):
     """Stop downloads was pressed. Treated like a cancel: nothing is launched or rewritten afterwards."""
 
@@ -354,36 +322,117 @@ def remove_directory_link(path: Path) -> None:
 
 
 def link_worker_to_mods(worker_root: Path, local_mods_path: Path) -> None:
-    """Point a launcher-owned SteamCMD copy's download folder at the Local Mods folder. When it still
-    points at an earlier Mods folder, relink it and drop its download records, which describe that
-    folder's files."""
+    """Give SteamCMD a private staging folder, never a link into the live Mods folder."""
     content = worker_root / "steamapps" / "workshop" / "content" / APP_ID
     if path_is_junction_or_link(content):
-        try:
-            linked_here = content.resolve().samefile(local_mods_path.resolve())
-        except OSError:
-            linked_here = False
-        if not linked_here:
+        if not (worker_root / '.progressor-staged').exists():
             remove_directory_link(content)
             steamcmd_acf_path(worker_root).unlink(missing_ok=True)
-    prepare_steamcmd_local_download_root(worker_root, local_mods_path, lambda _message: None)
+        else:
+            raise RuntimeError(f"Staging folder is unexpectedly a link: {content}")
+    content.mkdir(parents=True, exist_ok=True)
+    (worker_root / '.progressor-staged').touch()
 
 
-def bootstrap_steamcmd(executable: Path) -> bool:
+def write_installed_records(local_mods_path: Path, records: dict[str, int]) -> None:
+    path = installed_records_path(local_mods_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        json.dump(records, output)
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def recover_staged_replacements(local_mods_path: Path) -> None:
+    backup_root = local_mods_path.parent / f'.{local_mods_path.name}.progressor-backups'
+    if not backup_root.is_dir():
+        return
+    for backup in backup_root.iterdir():
+        if backup.name.isdigit() and backup.is_dir() and not path_is_junction_or_link(backup):
+            destination = local_mods_path / backup.name
+            if not destination.exists():
+                os.replace(backup, destination)
+            else:
+                # A previous install reached its destination before interruption. Preserve the
+                # old version separately and unblock future updates without deleting either.
+                archive = Path(tempfile.mkdtemp(prefix=f'{backup.name}-', dir=backup_root))
+                os.replace(backup, archive / backup.name)
+
+
+def promote_staged_mod(source: Path, local_mods_path: Path, item_id: str) -> None:
+    """Copy to the Mods filesystem first; retain the old version until replacement succeeds."""
+    if not item_id.isdigit() or path_is_junction_or_link(source) or not read_package_id(source):
+        raise RuntimeError(f"Staged mod {item_id} is missing or incomplete.")
+    parent = local_mods_path.parent
+    backup_root = parent / f'.{local_mods_path.name}.progressor-backups'
+    backup_root.mkdir(parents=True, exist_ok=True)
+    backup = backup_root / item_id
+    destination = local_mods_path / item_id
+    if path_is_junction_or_link(destination) or backup.exists():
+        raise RuntimeError(f"Cannot safely replace {destination}; an existing link or recovery backup needs attention.")
+    temporary = Path(tempfile.mkdtemp(prefix=f'.progressor-{item_id}-', dir=parent))
+    staged_copy = temporary / item_id
+    try:
+        shutil.copytree(source, staged_copy, symlinks=True)
+        if destination.exists():
+            os.replace(destination, backup)
+        try:
+            os.replace(staged_copy, destination)
+        except BaseException:
+            if backup.exists() and not destination.exists():
+                os.replace(backup, destination)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def terminate_staged_process(process) -> None:
+    """Stop the SteamCMD process tree; its content is isolated from the live Mods folder."""
+    if process.poll() is not None:
+        return
+    if sys.platform == 'win32':
+        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def bootstrap_steamcmd(executable: Path, stop: threading.Event) -> bool:
     """Run a newly installed SteamCMD once, so it fetches its own update before any download starts.
     Reading its output to the end also waits for the copy SteamCMD restarts itself as."""
     try:
-        subprocess.run(
-            [str(executable), "+quit"], cwd=str(executable.parent), timeout=900,
+        if stop.is_set():
+            return False
+        process = subprocess.Popen(
+            [str(executable), "+quit"], cwd=str(executable.parent),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
         )
+        deadline = time.monotonic() + 900
+        while True:
+            try:
+                process.communicate(timeout=0.25)
+                return process.returncode == 0
+            except subprocess.TimeoutExpired:
+                if stop.is_set() or time.monotonic() >= deadline:
+                    process.kill()
+                    process.wait()
+                    return False
     except (OSError, subprocess.SubprocessError):
         return False
     return True
 
 
-def prepare_steamcmd_workers(steamcmd: Path, count: int, local_mods_path: Path, progress) -> list[Path]:
+def prepare_steamcmd_workers(steamcmd: Path, count: int, local_mods_path: Path, progress, stop: threading.Event) -> list[Path]:
     """The SteamCMD executables for one download run: the configured SteamCMD, then up to count - 1
     copies the launcher keeps in its data folder. Each copy is a whole SteamCMD install of its own, so
     the processes never share Steam's login, self-update or download records, and each links its
@@ -391,23 +440,27 @@ def prepare_steamcmd_workers(steamcmd: Path, count: int, local_mods_path: Path, 
     executables = [steamcmd]
     fresh: list[Path] = []
     for number in range(2, count + 1):
+        if stop.is_set():
+            break
         root = steamcmd_workers_root() / f"worker-{number}"
         try:
             executable = resolved_executable_path(root)
             if executable is None:
                 progress(f"Setting up SteamCMD copy {number} of {count} for parallel downloads (one time, from Valve)...")
-                executable = install_steamcmd(progress, install_dir=root)
+                executable = install_steamcmd(progress, install_dir=root, stop=stop)
                 fresh.append(executable)
+            if stop.is_set():
+                break
             link_worker_to_mods(root, local_mods_path)
         except (RuntimeError, OSError, urllib.error.URLError, zipfile.BadZipFile, tarfile.TarError) as exc:
             progress(f"SteamCMD copy {number} couldn't be set up ({exc}). Continuing with {len(executables)}.")
             break
         executables.append(executable)
-    if fresh:
+    if fresh and not stop.is_set():
         progress(f"Letting {len(fresh)} new SteamCMD cop{'ies' if len(fresh) != 1 else 'y'} update "
                  "themselves before downloading (one time)...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(fresh)) as pool:
-            ready = dict(zip(fresh, pool.map(bootstrap_steamcmd, fresh)))
+            ready = dict(zip(fresh, pool.map(lambda executable: bootstrap_steamcmd(executable, stop), fresh)))
         for executable, ok in ready.items():
             if not ok:
                 progress(f"SteamCMD copy in {executable.parent} didn't start; downloading without it.")
@@ -527,23 +580,26 @@ def run_steamcmd_downloads(
 
     With more than one worker (default: Settings > Advanced), several SteamCMD installs take batches
     from one queue and download side by side, biggest mods first. Setting `stop` ends the run early:
-    no SteamCMD starts after that, running ones stop outside a file commit, and DownloadsStopped is
-    raised. `sizes` (bytes per mod) can come with checked_update_times; other sizes are looked up."""
+    no further batches start, staged downloads stop, completed items are installed, and
+    DownloadsStopped is raised. `sizes` (bytes per mod) can come with checked_update_times."""
     targets = targets or download_target_ids(result)
     if not targets:
         raise RuntimeError("There are no SteamCMD mods to download or validate.")
 
     targets = list(dict.fromkeys(targets))
+    stop = stop if stop is not None else threading.Event()
     unavailable: set[str] = set()
     item_sizes: dict[str, int] = dict(sizes or {})
     checked_ids = checked_update_times or {}
+    checked_ids = dict(checked_ids)
     unchecked = [item_id for item_id in targets if item_id not in checked_ids]
     if unchecked:
-        fetch_remote_update_times(unchecked, progress, unavailable_out=unavailable, sizes_out=item_sizes)
+        checked_ids.update(fetch_remote_update_times(unchecked, progress, unavailable_out=unavailable, sizes_out=item_sizes))
     if unavailable:
         raise UnavailableWorkshopItems(result, [item for item in targets if item in unavailable])
+    if stop.is_set():
+        raise DownloadsStopped("SteamCMD downloads stopped before setup finished.")
     steamcmd = find_or_install_steamcmd(progress)
-    stop = stop if stop is not None else threading.Event()
     total = len(targets)
     completed_ids: set[str] = set()
     failed_item_ids: set[str] = set()
@@ -567,12 +623,26 @@ def run_steamcmd_downloads(
     progress(f"Using SteamCMD: {steamcmd}")
     report_count()
     steamcmd_root = steamcmd.parent
-    relocate_unregistered_workshop_mods(result, targets, progress)
-    downloaded_root = prepare_steamcmd_local_download_root(steamcmd_root, result.local_mods_path, progress)
+    downloaded_root = result.local_mods_path
+    if not downloaded_root.is_dir() and not rimworld_game_root_from_mods_path(downloaded_root).is_dir():
+        raise RuntimeError(f"RimWorld wasn't found for the configured Local Mods folder: {downloaded_root}")
+    downloaded_root.mkdir(parents=True, exist_ok=True)
+    recover_staged_replacements(downloaded_root)
+    installed_times = parse_steamcmd_update_times(steamcmd_root, downloaded_root)
+    write_installed_records(downloaded_root, installed_times)
+    existing_content = steamcmd_root / 'steamapps' / 'workshop' / 'content' / APP_ID
+    if path_is_junction_or_link(existing_content):
+        try:
+            same_destination = existing_content.resolve().samefile(downloaded_root.resolve())
+        except OSError:
+            same_destination = False
+        if not same_destination:
+            raise RuntimeError(f"SteamCMD's content folder points somewhere other than {downloaded_root}: {existing_content}")
+    link_worker_to_mods(steamcmd_root, downloaded_root)
     wanted = max(1, min(steamcmd_worker_count() if workers is None else workers, MAX_STEAMCMD_WORKERS, total))
     executables = [steamcmd]
     if wanted > 1 and not stop.is_set():
-        executables = prepare_steamcmd_workers(steamcmd, wanted, result.local_mods_path, progress)
+        executables = prepare_steamcmd_workers(steamcmd, wanted, result.local_mods_path, progress, stop)
     if len(executables) > 1:
         progress(f"Downloading with {len(executables)} SteamCMD processes side by side.")
 
@@ -583,6 +653,8 @@ def run_steamcmd_downloads(
         """One SteamCMD process for a batch of mods. Returns True when SteamCMD reported an error."""
         detected_error = False
         root = executable.parent
+        staging = root / 'steamapps' / 'workshop' / 'content' / APP_ID
+        batch_finished: set[str] = set()
         script_lines = ["@ShutdownOnFailedCommand 0", "@NoPromptForPassword 1", "login anonymous"]
         validate_suffix = " validate" if retry else ""
         for item_id in batch:
@@ -600,9 +672,9 @@ def run_steamcmd_downloads(
                     log_positions[log_path] = log_path.stat().st_size
                 except OSError:
                     log_positions[log_path] = 0
-            content_log = root / "logs" / "content_log.txt"
-            content_start = log_positions[content_log]
             try:
+                if stop.is_set():
+                    return False
                 process = subprocess.Popen(
                     [str(executable), "+runscript", str(script_path)],
                     cwd=str(root),
@@ -610,7 +682,7 @@ def run_steamcmd_downloads(
                     stderr=subprocess.STDOUT,
                     text=True,
                     errors="replace",
-                    **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}),
+                    **({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}),
                 )
             except OSError as exc:
                 raise SteamCMDWouldNotStart(exc) from exc
@@ -635,7 +707,7 @@ def run_steamcmd_downloads(
                     if finished and finished.group(1) in batch:
                         with state_lock:
                             confirmed_ok.add(finished.group(1))
-                        mark_completed(finished.group(1))
+                        batch_finished.add(finished.group(1))
                         if finished.group(1) == current_item:
                             current_item = ""
                 return updates
@@ -644,11 +716,9 @@ def run_steamcmd_downloads(
                 now = time.monotonic()
                 if stop.is_set() and not stopping:
                     stopping = True
-                    progress(f"SteamCMD: {label}Stopping (a mod being saved into Mods finishes first)...")
-                    stop_steamcmd_process(process, content_log, content_start)
+                    progress(f"SteamCMD: {label}Stopping staged downloads; completed mods will be installed...")
+                    terminate_staged_process(process)
                 if line is None:
-                    if stopping:
-                        continue
                     updates = follow_steam_log(now)
                     for update in updates[-8:]:
                         progress(f"SteamCMD: {label}{update}")
@@ -694,13 +764,24 @@ def run_steamcmd_downloads(
                                 unavailable.add(item_match.group(1))
                 match = re.search(r"Success\.\s+Downloaded item\s+(\d+)", line, re.IGNORECASE)
                 if match and match.group(1) in targets:
-                    mark_completed(match.group(1))
+                    batch_finished.add(match.group(1))
                     if match.group(1) == current_item:
                         current_item = ""
             return_code = process.wait()
             follow_steam_log(time.monotonic())  # Mods that finished after the last look.
+            for item_id in batch:
+                if item_id not in batch_finished:
+                    continue
+                # Another repeated command can report success for the same item.
+                batch_finished.remove(item_id)
+                promote_staged_mod(staging / item_id, downloaded_root, item_id)
+                with state_lock:
+                    if item_id in checked_ids:
+                        installed_times[item_id] = checked_ids[item_id]
+                        write_installed_records(downloaded_root, installed_times)
+                mark_completed(item_id)
             if stopping:
-                return detected_error  # Killed on purpose; what finished was counted as it finished.
+                return detected_error
             if return_code != 0:
                 detected_error = True
                 progress(f"SteamCMD {label}exited with code {return_code}; affected mods will be checked.")
@@ -942,4 +1023,5 @@ from .models import ScanResult
 from .workshop_api import fetch_remote_update_times
 from .scanning import read_package_id
 from .steam_ugc import rimworld_game_root_from_mods_path, timestamp
-from .steam_downloads import parse_workshop_update_times, steam_client_acf_path, steamcmd_acf_path
+from .steam_downloads import (installed_records_path, parse_steamcmd_update_times, parse_workshop_update_times,
+                              steam_client_acf_path, steamcmd_acf_path)

@@ -181,6 +181,21 @@ def load_action_history() -> list[dict]:
     return payload["entries"]
 
 
+def remembered_mod_names() -> dict[str, str]:
+    """Recover names for choices whose mod folders are no longer present."""
+    try:
+        history = load_action_history()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+    names = {}
+    for event in history:
+        for change in event['mods']:
+            name, item_id = change['name'].strip(), change['item_id']
+            if name and name != item_id and not name.startswith('local.'):
+                names[item_id] = name
+    return names
+
+
 def mod_override(item_id: str, choices: dict[str, set[str]]) -> str:
     return next((state for state in MOD_CHOICE_STATES[:-1] if item_id in choices[state]), "default")
 

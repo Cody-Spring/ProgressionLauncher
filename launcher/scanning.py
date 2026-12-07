@@ -736,6 +736,7 @@ def scan_with_required(
         game_version=game_version,
         broken_subscription_ids=broken_ids,
         broken_titles=workshop_titles(sorted(broken_ids - set(required))) if broken_ids - set(required) else {},
+        remembered_mod_names=remembered_mod_names(),
     )
 
 
@@ -753,6 +754,7 @@ from .mod_state import (
     load_mod_choices,
     load_mod_source_choices,
     mod_item_sort_key,
+    remembered_mod_names,
 )
 from .steam_ugc import folder_has_files, registered_workshop_ids, rimworld_game_root_from_mods_path
 from .steam_downloads import broken_steam_subscriptions, workshop_titles

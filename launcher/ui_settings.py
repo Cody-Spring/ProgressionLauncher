@@ -438,8 +438,7 @@ class SettingsMixin:
         except (tk.TclError, ValueError):
             value = DEFAULT_STEAMCMD_WORKERS
         value = min(max(value, 1), MAX_STEAMCMD_WORKERS)
-        if self.steamcmd_workers.get() != value:
-            self.steamcmd_workers.set(value)
+        self.steamcmd_workers.set(value)
         return value
 
     def save_configured_paths(self) -> None:

@@ -65,6 +65,7 @@ class ScanResult:
     game_version: str = ""
     folder_snapshot: frozenset | None = None
     workshop_folder_ids: set[str] | None = None
+    remembered_mod_names: dict[str, str] = field(default_factory=dict)
 
     def metadata_for_display(self, item_id: str) -> ModMetadata | None:
         path = self.item_paths.get(item_id)
@@ -73,6 +74,19 @@ class ScanResult:
         if path not in self.preview_metadata:
             self.preview_metadata[path] = cached_mod_metadata(path, item_id)
         return self.preview_metadata[path]
+
+    def display_mod_name(self, item_id: str) -> str:
+        item = self.required.get(item_id) or self.dlc_excluded_items.get(item_id)
+        metadata = self.metadata_for_display(item_id)
+        name = (item.title if item else '') or (metadata.name if metadata else '')
+        name = name or getattr(self, 'remembered_mod_names', {}).get(item_id, '')
+        if name and name != item_id and not name.startswith('local.'):
+            return name
+        if item_id.isdigit():
+            return f'Workshop mod {item_id}'
+        unknown = sorted(i for i in self.always_enabled_ids if not i.isdigit()
+                         and i not in self.installed_ids and not getattr(self, 'remembered_mod_names', {}).get(i))
+        return f'Unknown local mod {unknown.index(item_id) + 1}' if len(unknown) > 1 and item_id in unknown else 'Unknown local mod'
 
 
 # A row in the mod lists: (state, source, label, item ID or None for game content).

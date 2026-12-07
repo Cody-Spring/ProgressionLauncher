@@ -366,7 +366,7 @@ def steamcmd_workers_root() -> Path:
     return app_data_dir() / "SteamCMD-workers"
 
 
-def install_steamcmd(progress, install_dir: Path | None = None) -> Path:
+def install_steamcmd(progress, install_dir: Path | None = None, stop=None) -> Path:
     install_dir = install_dir or app_data_dir() / "SteamCMD"
     executable = install_dir / ("steamcmd.exe" if sys.platform == "win32" else "steamcmd.sh")
     install_dir.mkdir(parents=True, exist_ok=True)
@@ -383,8 +383,16 @@ def install_steamcmd(progress, install_dir: Path | None = None) -> Path:
         with urllib.request.urlopen(request, timeout=60) as response:
             suffix = ".zip" if sys.platform == "win32" else ".tar.gz"
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as archive:
-                shutil.copyfileobj(response, archive)
                 archive_path = Path(archive.name)
+                while True:
+                    if stop is not None and stop.is_set():
+                        raise RuntimeError("SteamCMD setup stopped.")
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    archive.write(chunk)
+        if stop is not None and stop.is_set():
+            raise RuntimeError("SteamCMD setup stopped.")
         progress("Installing SteamCMD...")
         install_root = install_dir.resolve()
         if sys.platform != "win32":

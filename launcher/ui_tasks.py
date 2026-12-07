@@ -455,7 +455,7 @@ class TasksMixin:
         if stop is None or stop.is_set():
             return
         stop.set()
-        self.progress("Stopping SteamCMD downloads. A mod being saved into your Mods folder finishes first…")
+        self.progress("Stopping staged downloads. Completed mods are being saved; this may take a while…")
         self.stop_downloads_button.configure(text="Stopping…", state="disabled")
 
     # --- Checking local mods for updates ------------------------------------------------------
@@ -724,6 +724,8 @@ class TasksMixin:
                         f"{len(result.unregistered_ids)} mods are still present only as non-loadable Workshop folders. "
                         "Run the SteamCMD download step again, or check that Local Mods points to RimWorld's Mods folder."
                     )
+                self.current_result = result
+                self.after(0, lambda: self.render_result(result))
                 sort_result = prepare_live_launch_config(result, self.progress, allow_missing=launch_without)
                 self.current_result = result
                 self.current_sort_result = sort_result
