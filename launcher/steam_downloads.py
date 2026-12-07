@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import APP_ID, PUBLISHED_FILE_DETAILS_URL
-from .steam_paths import steam_root_candidates
+from .steam_paths import steam_root_candidates, steamcmd_workers_root
 
 
 def steamcmd_acf_path(steamcmd_root: Path) -> Path:
@@ -162,8 +162,27 @@ def resubscribe_steam_mods(game_root: Path, item_ids: list[str], workshop_path: 
     return done, failed, account
 
 
-def parse_steamcmd_update_times(steamcmd_root: Path) -> dict[str, int]:
-    return parse_workshop_update_times(steamcmd_acf_path(steamcmd_root))
+def steamcmd_worker_roots(local_mods_path: Path) -> list[Path]:
+    """The launcher's extra SteamCMD installs (parallel downloads) that download into this Mods folder.
+    A copy linked to another Mods folder holds records about other files, so it is left out."""
+    try:
+        roots = sorted(path for path in steamcmd_workers_root().glob("worker-*") if path.is_dir())
+    except OSError:
+        return []
+    return [root for root in roots
+            if _same_folder(root / "steamapps" / "workshop" / "content" / APP_ID, local_mods_path)]
+
+
+def parse_steamcmd_update_times(steamcmd_root: Path | None, local_mods_path: Path | None = None) -> dict[str, int]:
+    """Each SteamCMD-downloaded mod's Workshop update time when it was downloaded. With local_mods_path,
+    the parallel-download copies' records count too. Several SteamCMD installs can hold a record for
+    one mod; the newest describes the files on disk, since each download replaces them."""
+    times = parse_workshop_update_times(steamcmd_acf_path(steamcmd_root)) if steamcmd_root else {}
+    for root in steamcmd_worker_roots(local_mods_path) if local_mods_path else []:
+        for item_id, updated in parse_workshop_update_times(steamcmd_acf_path(root)).items():
+            if updated > times.get(item_id, -1):
+                times[item_id] = updated
+    return times
 
 
 def steam_client_acf_path(workshop_path: Path) -> Path:

@@ -46,7 +46,9 @@ def fetch_remote_update_times(
     progress,
     progress_count=None,
     unavailable_out: set[str] | None = None,
+    sizes_out: dict[str, int] | None = None,
 ) -> dict[str, int]:
+    """Each mod's Workshop update time. With sizes_out, also each mod's download size in bytes."""
     update_times: dict[str, int] = {}
     unavailable_ids = unavailable_out if unavailable_out is not None else set()
     requested_ids = list(dict.fromkeys(item_ids))
@@ -81,6 +83,11 @@ def fetch_remote_update_times(
                 if int(detail.get("result", 0)) != 1:
                     unavailable_ids.add(item_id)
                     continue
+                if sizes_out is not None:
+                    try:
+                        sizes_out[item_id] = int(detail.get("file_size") or 0)
+                    except (TypeError, ValueError):
+                        pass
                 raw_time = detail.get("time_updated") or detail.get("timeupdated") or 0
                 try:
                     update_times[item_id] = int(raw_time)

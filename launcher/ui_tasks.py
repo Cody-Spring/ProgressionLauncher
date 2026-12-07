@@ -1,6 +1,7 @@
 """Busy overlay and worker threads, scanning, launcher updates, PLAY NOW and missing-mod prompts."""
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import os
 import shutil
@@ -28,7 +29,7 @@ from .updater import (
     start_windows_handoff,
 )
 from .models import ScanResult, WorkshopItem
-from .steam_paths import find_or_install_steamcmd, rimworld_is_running
+from .steam_paths import find_or_install_steamcmd, find_steamcmd, resolved_executable_path, rimworld_is_running
 from .system import launcher_machine, running_under_rosetta
 from .workshop_api import fetch_remote_update_times, load_collection_cache
 from .homebrew import annotate_homebrew, compose_pack, load_homebrew_packs, pack_changes
@@ -40,11 +41,14 @@ from .steam_ugc import (
     rimworld_game_root_from_mods_path,
     steam_ugc_request,
 )
-from .steam_downloads import parse_steamcmd_update_times, resubscribe_steam_mods, steamcmd_acf_path
+from .steam_downloads import parse_steamcmd_update_times, resubscribe_steam_mods
 from .steamcmd import (
+    LocalUpdateCheck,
     SetupCancelled,
     UnavailableWorkshopItems,
+    check_local_mod_updates,
     download_target_ids,
+    local_update_target_ids,
     move_duplicate_local_copies,
     reuse_current_workshop_copies,
     run_steamcmd_downloads,
@@ -193,6 +197,7 @@ class TasksMixin:
         self.summary_label.grid_remove()
         self.operation_label.grid()
         self.pack_update_button.state(["disabled"])
+        self.local_updates_button.state(["disabled"])
         self.refresh_button.set_enabled(False)
         for button in (self.save_button, self.export_list_button, self.import_list_button):
             button.state(["disabled"])
@@ -231,6 +236,7 @@ class TasksMixin:
         self.operation_label.grid_remove()
         self.summary_label.grid()
         self.pack_update_button.state(["!disabled"])
+        self.local_updates_button.state(["!disabled"])
         self.refresh_button.set_enabled(True)
         for button in (self.save_button, self.export_list_button, self.import_list_button):
             button.state(["!disabled"])
@@ -308,19 +314,23 @@ class TasksMixin:
             "Steam manages subscribed Workshop mods."
         )
         unavailable_ids: set[str] = set()
+        sizes: dict[str, int] = {}
         remote_times = fetch_remote_update_times(
             local_targets,
             self.progress,
             progress_count=self.update_busy_check_progress,
             unavailable_out=unavailable_ids,
+            sizes_out=sizes,
         )
         resolved_steamcmd = find_or_install_steamcmd(self.progress)
         self.after(0, lambda: self.steamcmd_path.set(str(resolved_steamcmd)))
         self.after(0, self.save_configured_paths)
 
+        # Includes the records of the SteamCMD copies used for parallel downloads.
+        recorded_local_times = parse_steamcmd_update_times(resolved_steamcmd.parent, result.local_mods_path)
         local_outdated, local_unknown = workshop_outdated_ids(
             local_targets,
-            steamcmd_acf_path(resolved_steamcmd.parent),
+            recorded_local_times,
             remote_times,
             refresh_untracked=True,
         )
@@ -330,26 +340,29 @@ class TasksMixin:
             local_outdated = [item_id for item_id in local_outdated if item_id not in reused]
 
         if local_outdated:
-            recorded_local_times = parse_steamcmd_update_times(resolved_steamcmd.parent)
             unverified = sum(item_id not in recorded_local_times for item_id in local_outdated)
             self.progress(f"SteamCMD refresh: {len(local_outdated) - unverified} known updates and {unverified} existing local mod(s) without a download record. These are not new pack additions.")
             self.after(0, self.show_activity)
             pending_downloads = download_target_ids(result)
             unchecked = [item_id for item_id in pending_downloads if item_id not in remote_times and item_id not in unavailable_ids]
             if unchecked:
-                remote_times.update(fetch_remote_update_times(unchecked, self.progress, unavailable_out=unavailable_ids))
+                remote_times.update(fetch_remote_update_times(unchecked, self.progress, unavailable_out=unavailable_ids,
+                                                              sizes_out=sizes))
             targets = local_outdated
             if pending_downloads and all(item_id in remote_times for item_id in pending_downloads):
                 targets = list(dict.fromkeys([*local_outdated, *pending_downloads]))
                 self.progress(f"Downloading {len(local_outdated)} updates and {len(pending_downloads)} pending mods together.")
             try:
-                run_steamcmd_downloads(
-                    result,
-                    self.progress,
-                    targets=targets,
-                    progress_count=self.update_busy_download_progress,
-                    checked_update_times=remote_times,
-                )
+                with self.stoppable_downloads() as stop:
+                    run_steamcmd_downloads(
+                        result,
+                        self.progress,
+                        targets=targets,
+                        progress_count=self.update_busy_download_progress,
+                        checked_update_times=remote_times,
+                        sizes=sizes,
+                        stop=stop,
+                    )
             except UnavailableWorkshopItems as exc:
                 if set(exc.item_ids) & set(local_outdated):
                     raise
@@ -389,7 +402,8 @@ class TasksMixin:
         self.after(0, self.show_activity)
         while True:
             try:
-                run_steamcmd_downloads(result, self.progress, progress_count=self.update_busy_download_progress)
+                with self.stoppable_downloads() as stop:
+                    run_steamcmd_downloads(result, self.progress, progress_count=self.update_busy_download_progress, stop=stop)
             except UnavailableWorkshopItems as exc:
                 self.progress(f"Review needed: Steam cannot supply {len(exc.item_ids)} collection entry/entries.")
                 if not self.review_unavailable_items(result, exc.item_ids):
@@ -402,6 +416,163 @@ class TasksMixin:
             else:
                 self.progress("Download complete. Rechecking local folders against the same pack snapshot...")
                 return self.scan_paths_with_required(required_snapshot, self.progress)
+
+    # --- Stopping SteamCMD downloads ----------------------------------------------------------
+    @contextlib.contextmanager
+    def stoppable_downloads(self):
+        """From a worker: a stop switch for one SteamCMD run. Stop downloads shows in the header meanwhile."""
+        stop = threading.Event()
+        self.steamcmd_stop = stop
+        self.after(0, self.show_stop_downloads)
+        try:
+            yield stop
+        finally:
+            self.steamcmd_stop = None
+            self.after(0, self.hide_stop_downloads)
+            if self.close_after_downloads:
+                self.after(0, self.close_app)  # Quit was chosen while the downloads were stopping.
+
+    def show_stop_downloads(self) -> None:
+        if self.steamcmd_stop is None:
+            return  # That run already ended.
+        button = self.stop_downloads_button
+        button.configure(text="Stop downloads", state="normal")
+        if not button.winfo_manager():
+            self.local_updates_button.pack_forget()  # Stop takes its place in the header meanwhile.
+            button.pack(side="left", padx=(0, 5), before=self.pack_update_button)
+        self.after_idle(self.fit_header)
+
+    def hide_stop_downloads(self) -> None:
+        if self.steamcmd_stop is not None:
+            return  # Another run started meanwhile.
+        self.stop_downloads_button.pack_forget()
+        if not self.local_updates_button.winfo_manager():
+            self.local_updates_button.pack(side="left", padx=(0, 5), before=self.pack_update_button)
+        self.after_idle(self.fit_header)
+
+    def stop_downloads(self) -> None:
+        stop = self.steamcmd_stop
+        if stop is None or stop.is_set():
+            return
+        stop.set()
+        self.progress("Stopping SteamCMD downloads. A mod being saved into your Mods folder finishes first…")
+        self.stop_downloads_button.configure(text="Stopping…", state="disabled")
+
+    # --- Checking local mods for updates ------------------------------------------------------
+    def check_local_updates_clicked(self) -> None:
+        """From the header or Settings > Advanced (its messages show over whichever is open)."""
+        parent = self.settings_window if self.settings_window.state() != "withdrawn" else self
+        result = self.current_result
+        if result is None:
+            messagebox.showinfo("Check local mods for updates", "Your mod lists are still loading. Try again in a moment.",
+                                parent=parent)
+            return
+        if self._busy:
+            messagebox.showinfo("Check local mods for updates", "Wait for the current launcher operation to finish.",
+                                parent=parent)
+            return
+        targets = local_update_target_ids(result)
+        if not targets:
+            messagebox.showinfo("Check local mods for updates",
+                                "There are no Steam Workshop mods in your local Mods folder to check. "
+                                "Steam keeps the mods you subscribe to up to date itself.", parent=parent)
+            return
+        self.hide_settings()
+        self.show_activity()
+        steamcmd_text = self.steamcmd_path.get().strip()
+
+        def worker() -> None:
+            old_env = os.environ.get("STEAMCMD")
+            try:
+                if steamcmd_text:
+                    os.environ["STEAMCMD"] = steamcmd_text
+                self.progress(f"Checking {len(targets)} local mod(s) against the Steam Workshop...")
+                steamcmd = resolved_executable_path(steamcmd_text) or find_steamcmd()
+                local_times = parse_steamcmd_update_times(steamcmd.parent if steamcmd else None, result.local_mods_path)
+                check = check_local_mod_updates(targets, result.local_mods_path, local_times, self.progress,
+                                                progress_count=self.update_busy_check_progress)
+                self.report_local_update_check(check)
+                if not check.outdated:
+                    return
+                if not self.ask_download_local_updates(check):
+                    self.progress("Local mod updates were not downloaded. Check again any time from Settings > Advanced.")
+                    return
+                with self.stoppable_downloads() as stop:
+                    run_steamcmd_downloads(result, self.progress, targets=check.outdated,
+                                           progress_count=self.update_busy_download_progress,
+                                           checked_update_times=check.remote_times, sizes=check.sizes, stop=stop)
+                self.progress(f"Updated {len(check.outdated)} local mod(s) with SteamCMD.")
+                snapshot = dict(load_collection_cache())
+                snapshot.update(result.required)
+                fresh = self.scan_paths_with_required(snapshot, self.progress)
+                sort_result = get_or_build_sort_result(fresh, self.progress)
+                self.current_result, self.current_sort_result = fresh, sort_result
+                self.after(0, lambda: self.render_result(fresh, sort_result))
+            except SetupCancelled as exc:
+                self.progress(str(exc))
+            except (RuntimeError, OSError, urllib.error.URLError, subprocess.SubprocessError) as exc:
+                self.progress(f"Local mod update failed: {exc}")
+                error = str(exc)
+                self.after(0, lambda: messagebox.showerror("Local mod update failed", error))
+            finally:
+                if old_env is None:
+                    os.environ.pop("STEAMCMD", None)
+                else:
+                    os.environ["STEAMCMD"] = old_env
+
+        self.run_busy_worker("Checking local mods for updates...", worker)
+
+    def local_update_line(self, item_id: str, check: LocalUpdateCheck) -> str:
+        updated = check.remote_times.get(item_id)
+        when = f" · updated {_dt.datetime.fromtimestamp(updated):%Y-%m-%d}" if updated else ""
+        return f"• {self.mod_change_name(item_id)}{when}"
+
+    def report_local_update_check(self, check: LocalUpdateCheck) -> None:
+        """Log what the check found, and say so in a message when nothing needs updating."""
+        parts = [f"{len(check.outdated)} with a newer version", f"{len(check.current)} up to date"]
+        if check.unrecorded:
+            parts.append(f"{len(check.unrecorded)} without a SteamCMD record whose files are newer than their last "
+                         "Workshop update (left alone)")
+        if check.unavailable:
+            parts.append(f"{len(check.unavailable)} no longer on the Workshop")
+        if check.unknown:
+            parts.append(f"{len(check.unknown)} Steam gave no update time for")
+        self.progress("Local mod check: " + ", ".join(parts) + ".")
+        for item_id in check.outdated[:40]:
+            self.progress(f"Update available: {self.local_update_line(item_id, check).lstrip('• ')} ({item_id})")
+        for item_id in check.unavailable:
+            self.progress(f"Not on the Workshop any more, kept as it is: {self.mod_change_name(item_id)} ({item_id})")
+        if check.outdated:
+            return
+        total = len(check.current) + len(check.unrecorded)
+        text = f"All {total} local mod{'s are' if total != 1 else ' is'} up to date."
+        if check.unrecorded:
+            text += (f"\n\n{len(check.unrecorded)} of them have no SteamCMD download record, but their files are newer "
+                     "than their last Workshop update.")
+        if check.unknown:
+            text += f"\n\nSteam didn't say when {len(check.unknown)} mod(s) were last updated, so they weren't checked."
+        self.after(0, lambda: messagebox.showinfo("Local mods are up to date", text, parent=self))
+
+    def ask_download_local_updates(self, check: LocalUpdateCheck) -> bool:
+        """From a worker: list the mods with updates and ask whether to download them now."""
+        done = threading.Event()
+        answer = {"download": False}
+        count = len(check.outdated)
+        lines = [self.local_update_line(item_id, check) for item_id in check.outdated[:15]]
+        if count > 15:
+            lines.append(f"…and {count - 15} more (listed in the activity log)")
+        text = (f"{count} local mod{'s have' if count != 1 else ' has'} a newer version on the Steam Workshop:\n\n"
+                + "\n".join(lines) + "\n\nDownload the updates with SteamCMD now?")
+
+        def ask() -> None:
+            try:
+                answer["download"] = messagebox.askyesno("Local mod updates", text, parent=self)
+            finally:
+                done.set()
+
+        self.after(0, ask)
+        done.wait()
+        return answer["download"]
 
     def ask_duplicate_cleanup(self, result: ScanResult) -> bool:
         """From a worker: ask before moving extra local copies of a mod out of the Mods folder."""

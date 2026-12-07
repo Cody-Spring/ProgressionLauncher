@@ -360,8 +360,14 @@ def find_steamcmd() -> Path | None:
     return None
 
 
-def install_steamcmd(progress) -> Path:
-    install_dir = app_data_dir() / "SteamCMD"
+def steamcmd_workers_root() -> Path:
+    """Where the launcher keeps the extra SteamCMD installs it runs beside the configured one for
+    parallel downloads (worker-2, worker-3, ...). Each is a complete, separate SteamCMD."""
+    return app_data_dir() / "SteamCMD-workers"
+
+
+def install_steamcmd(progress, install_dir: Path | None = None) -> Path:
+    install_dir = install_dir or app_data_dir() / "SteamCMD"
     executable = install_dir / ("steamcmd.exe" if sys.platform == "win32" else "steamcmd.sh")
     install_dir.mkdir(parents=True, exist_ok=True)
     progress("Downloading SteamCMD from Valve...")

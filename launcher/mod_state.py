@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+from .config import DEFAULT_STEAMCMD_WORKERS, MAX_STEAMCMD_WORKERS
 from .system import (
     ACTION_HISTORY_PATH,
     ACTIVITY_LOG_PATH,
@@ -249,6 +250,9 @@ def load_settings() -> dict[str, object]:
     settings["exclude_cosmetics"] = payload.get("exclude_cosmetics") is True
     settings["excluded_dlcs"] = sorted(normalize_excluded_dlcs(payload.get("excluded_dlcs", [])))
     settings["auto_update_on_launch"] = payload.get("auto_update_on_launch") is True
+    workers = payload.get("steamcmd_workers")
+    settings["steamcmd_workers"] = (min(max(workers, 1), MAX_STEAMCMD_WORKERS)
+                                    if isinstance(workers, int) and not isinstance(workers, bool) else DEFAULT_STEAMCMD_WORKERS)
     settings["check_pack_on_launch"] = payload.get("check_pack_on_launch") is not False
     settings["details_side"] = "left" if payload.get("details_side") == "left" else "right"
     panel = payload.get("details_panel")
