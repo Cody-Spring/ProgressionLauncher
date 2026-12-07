@@ -380,8 +380,7 @@ class ModListsMixin:
             reset_compact = room <= 1 or room < self.reset_pack_full_width + 10 + compact_chips
             if reset_compact != self.reset_pack_compact:
                 self.reset_pack_compact = reset_compact
-                self.reset_pack_button.configure(text="↻" if reset_compact else "Reset to Progression",
-                                                 width=3 if reset_compact else 0)
+                self.reset_pack_button.configure(text="Reset" if reset_compact else "Reset to Progression")
             room -= self.reset_pack_button.winfo_reqwidth() + 10
         full = sum(self.chip_width(chips[symbol], False) + 4 for symbol in shown)
         compact = room <= 1 or full > room  # compact until the row has a real width

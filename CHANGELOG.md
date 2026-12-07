@@ -2,6 +2,7 @@
 
 ## Changes from Original
 
+- Label the Reset to Progression button with text, shortening it to Reset when space is tight.
 - Scan large mod libraries faster by reading mod metadata concurrently while retaining cached metadata and folder ordering.
 - Open the save picker while save headers load in the background and keep download queue actions responsive during staging-folder checks.
 - Keep PLAY NOW visible at the minimum window width when pack updates are found, and avoid rebuilding the mod lists twice during a successful launch.

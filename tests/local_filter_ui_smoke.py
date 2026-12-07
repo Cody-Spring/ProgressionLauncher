@@ -1,4 +1,4 @@
-"""Local-copy filters and the compact Reset to Progression button."""
+"""Local-copy filters and the Reset to Progression button."""
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -56,17 +56,18 @@ with tempfile.TemporaryDirectory() as directory:
         ui.change_mod_overrides({local_id}, 'active', 'Make active')
         ui.update()
         assert ui.reset_pack_button.winfo_manager()
+        assert 'moved' in ui.reset_pack_tooltip()
         title_row = ui.list_chip_rows['active'][0]
         with patch.object(title_row, 'winfo_width', return_value=2000):
             ui.layout_list_chips('active')
             assert ui.reset_pack_button.cget('text') == 'Reset to Progression'
         with patch.object(title_row, 'winfo_width', return_value=220):
             ui.layout_list_chips('active')
-            assert ui.reset_pack_button.cget('text') == '↻'
+            assert ui.reset_pack_button.cget('text') == 'Reset'
         with patch.object(title_row, 'winfo_width', return_value=2000):
             ui.layout_list_chips('active')
             assert ui.reset_pack_button.cget('text') == 'Reset to Progression'
         ui.reset_pack_button.invoke()
         assert not app.load_list_moves()[0], 'Compact/full button keeps the reset action'
         ui.destroy()
-print('Local copy filters include Steam-selected dual copies; reset button adapts to width')
+print('Local copy filters include Steam-selected dual copies; reset text and action work at each width')
