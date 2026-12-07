@@ -2,6 +2,7 @@
 
 ## Changes from Original
 
+- Mac: the build now makes both an Apple Silicon (arm64) and an Intel (x86_64) version in one run, each as a .dmg plus the .zip and checksum the in-app updater uses, so older Intel Macs get their own download again.
 - Label the Reset to Progression button with text, shortening it to Reset when space is tight.
 - Scan large mod libraries faster by reading mod metadata concurrently while retaining cached metadata and folder ordering.
 - Open the save picker while save headers load in the background and keep download queue actions responsive during staging-folder checks.
