@@ -2,6 +2,35 @@
 
 ## Changes from Original
 
+- Added [Progression Launcher v2.0.0RC1](native/GUIDE.md) with separate settings, config presets and save imports. The v1 launcher stays on v1.x.x. The new launcher checks for releases from v2.0.0 onward, including numbered release candidates.
+- Restored compact lists with white text, placed missing mods above inactive mods, and kept Settings the same size across tabs. The status under Play Now identifies the current task. Closing during a protected operation now exits automatically when it finishes.
+- In v2, Play Now skips missing mods without a prompt. Use the Missing list to subscribe or download them manually.
+- V2 offers to copy settings, Homebrew packs, source choices, pins, disabled mods and config presets when it finds a v1 profile. Temporary list moves are optional.
+- Mod details now displays animated GIFs even when named Preview.png. The side panels have vertical show and hide controls. Save turns dark gray when there are no changes.
+- V2 can reuse the Python collection cache on first use. Otherwise it downloads the Progression lists from Steam and caches them for later launches. Fixed duplicate collection membership caused by following cross-links between Core, Content and Cosmetics.
+- Matched the original list headings, status messages, import menu and update controls. Ctrl+Z still undoes list changes. Game / DLC filtering is optional under Advanced.
+- Added the official Progression header artwork, original Steam and folder icons, per-list filters and a visible Reset to Progression button. You can open v1 and v2 side by side.
+- Homebrew edits apply together when Settings closes. Reset to Progression appears only for moved mods. A subtle highlight tracks the pointer in all three lists.
+- Settings keeps the tabs and footer in place. Mod Details shows dependency names with package IDs when available. Play Now uses a warmer green when the pack is ready.
+- Manage Configs shows preset details in a table, adds a right-click menu and compares active settings with Ferny’s configs in the background. You can search and compare individual settings before applying changes.
+- Improved SteamCMD detection and Windows path formatting. Local mods with different package IDs can share a published Workshop ID without blocking the library scan.
+
+- Sped up startup, refresh, search, mod moves, undo and download updates. Kept PLAY NOW visible in narrow windows and stopped the library from shifting during refresh. Save now checks for changes on disk before writing your load order.
+
+- Added an optional experimental fast subscription mode in Settings > Advanced. Parallel SteamCMD downloads can greatly increase download speed for large batches. Fast mode asks before restarting Steam once, backs up Workshop records, and supports resuming interrupted subscriptions.
+
+- Removed the preset selection reminder from the Manage Configs popup.
+
+- Manage Configs now defaults to a popup. The starting preset is called Current Configs. Right-click a preset to manage it or reconcile an inactive preset without switching.
+
+- Manage Configs now opens in a collapsible side panel. Choose the popup in General settings if preferred. Reconciliation compares only shared settings, and personal presets work before the pack is installed.
+
+- Manage Configs lists presets and compares live settings against Ferny's installed release. Reconcile individual differences at any time. Backups keeps the latest five snapshots across presets.
+
+- Added a built-in Ferny’s Configs preset that follows the installed release and backs up edits before restoring defaults on Play Now.
+
+- Save, switch and back up mod config presets. Review Ferny's updates by setting before launch, with conflicts kept on your version by default.
+
 - Mac: the build now makes both an Apple Silicon (arm64) and an Intel (x86_64) version in one run, each as a .dmg plus the .zip and checksum the in-app updater uses, so older Intel Macs get their own download again.
 - Label the Reset to Progression button with text, shortening it to Reset when space is tight.
 - Scan large mod libraries faster by reading mod metadata concurrently while retaining cached metadata and folder ordering.

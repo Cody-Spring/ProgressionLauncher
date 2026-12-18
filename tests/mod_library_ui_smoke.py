@@ -40,6 +40,24 @@ with tempfile.TemporaryDirectory() as temp:
             settled = app.tk.BooleanVar(ui)
             ui.after(120, settled.set, True)
             ui.wait_variable(settled)
+        # Steam still lists the ID but has stopped returning the Workshop title.
+        hidden = '1234567890'
+        hidden_workshop = root / 'HiddenWorkshop'
+        about = hidden_workshop / hidden / 'About'
+        about.mkdir(parents=True)
+        (about / 'About.xml').write_text('<ModMetaData><name>Hidden Mod</name><packageId>test.hidden</packageId></ModMetaData>')
+        snapshot = {hidden: app.WorkshopItem('Core', hidden, '', True)}
+        hidden_result = app.scan_with_required(snapshot, hidden_workshop, local, config, lambda _: None)
+        ui.current_result = hidden_result
+        ui.render_result(hidden_result)
+        assert ui.tree.item('active:' + hidden, 'values')[-1] == 'Hidden Mod'
+        hidden_result.disabled_ids.add(hidden)
+        ui.render_result(hidden_result)
+        assert ui.inactive_tree.item('inactive:' + hidden, 'values') == ('Hidden Mod',)
+        hidden_result.required[hidden] = app.WorkshopItem('Core', hidden, hidden)
+        ui.render_result(hidden_result)
+        assert ui.inactive_tree.item('inactive:' + hidden, 'values') == ('Hidden Mod',)
+
         result = app.scan_with_required(required, workshop, local, config, lambda _: None, excluded_dlcs={'ludeon.rimworld.anomaly'})
         ui.current_result = result
         ui.render_result(result)
@@ -162,21 +180,21 @@ with tempfile.TemporaryDirectory() as temp:
         ui.update()
         log = app.ACTIVITY_LOG_PATH.read_text(encoding='utf-8')
         assert 'Extra Local Mod (10000004)' in log and 'Pinned → Disabled' in log and 'Undo:' in log
-        replacement_snapshot = dict(required)
-        replacement_snapshot['77777778'] = app.WorkshopItem('Core', '77777778', 'Retired Harmony upload')
-        with patch.dict(app.WORKSHOP_REPLACEMENTS, {'77777778': ('Retired Harmony upload', '10000001', 'Harmony', 'test.mod10000001')}, clear=True):
-            replacement_result = app.scan_with_required(replacement_snapshot, workshop, local, config, lambda _: None)
-            ui.current_result = replacement_result
-            ui.render_result(replacement_result)
-            listed = ui.tree.get_children() + ui.inactive_tree.get_children() + ui.missing_tree.get_children()
-            assert not any(iid.endswith(':77777778') for iid in listed), 'Retired uploads are not listed'
-            assert 'active:10000001' in ui.tree.get_children(), 'The current edition is listed'
-            ui.tree.selection_set('active:10000001')
-            ui.mod_selection_changed(ui.tree)
-            ui.always_enable_selected()
-            assert app.load_always_enabled_ids() == {'10000001'}
-            ui.reset_selected()
-            assert not app.load_always_enabled_ids()
+        snapshot = dict(required)
+        snapshot['3628433732'] = app.WorkshopItem('Core', '3628433732', 'Mighty-Liver Tweak')
+        ui.current_result = app.scan_with_required(snapshot, workshop, local, config, lambda _: None)
+        ui.render_result(ui.current_result)
+        assert ui.missing_tree.exists('missing:3628433732')
+        assert not any(iid.endswith(':3667792009') for tree in ui.list_trees for iid in tree.get_children())
+        ui.missing_tree.selection_set('missing:3628433732')
+        ui.mod_selection_changed(ui.missing_tree)
+        assert ui.selected_workshop_item_ids() == ['3628433732']
+        ui.tree.selection_set('active:10000001')
+        ui.mod_selection_changed(ui.tree)
+        ui.always_enable_selected()
+        assert app.load_always_enabled_ids() == {'10000001'}
+        ui.reset_selected()
+        assert not app.load_always_enabled_ids()
         ui.current_result = result
         ui.render_result(result)
         ui.update()
@@ -252,7 +270,10 @@ with tempfile.TemporaryDirectory() as temp:
             ui.update_play_status(); assert ui.play_button.tone == 'blue'
         ui.update_play_status()
         shown = {kind: [symbol for symbol, chip in chips.items() if chip.winfo_manager()] for kind, chips in ui.list_chips.items()}
-        assert shown == {'active': ['check', 'game', 'local'], 'inactive': ['caution', 'disabled', 'local'], 'missing': []}, shown
+        assert shown == {'active': ['check', 'local'], 'inactive': ['caution', 'disabled', 'local'], 'missing': []}, shown
+        assert not ui.show_game_filter.get()
+        ui.game_filter_checkbox.invoke()
+        assert app.load_settings()['show_game_filter'] and ui.list_chips['active']['game'].winfo_manager()
         assert ui.list_chips['inactive']['caution'].count == 1
         active_before = ui.tree.get_children()
         ui.toggle_symbol_filter('caution', 'inactive')
@@ -263,7 +284,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(ui.inactive_tree.get_children()) == 2, 'Chips combine'
         ui.toggle_symbol_filter('game', 'active')
         assert len(ui.tree.get_children()) == 1 and len(ui.inactive_tree.get_children()) == 2
-        ui.toggle_symbol_filter('game', 'active')
+        ui.game_filter_checkbox.invoke()
+        assert not app.load_settings()['show_game_filter'] and not ui.list_chips['active']['game'].winfo_manager()
+        assert ui.tree.get_children() == active_before and ui.list_filters['inactive'] == {'caution', 'disabled'}
         ui.toggle_symbol_filter('caution', 'inactive'); ui.toggle_symbol_filter('disabled', 'inactive')
         assert len(ui.inactive_tree.get_children()) == 2 and ui.tree.get_children() == active_before, 'No chips shows everything'
         assert not any(ui.list_filters.values())

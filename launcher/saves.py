@@ -169,16 +169,14 @@ class SaveListPlan:
         return len(self.targets) + len(self.to_subscribe)
 
 
-def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str, set[str]]) -> SaveListPlan:
+def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str, set[str]],
+                       *, include_dlc_notes: bool = True) -> SaveListPlan:
     """Match the save's mods to the mods you have, by package ID (Workshop ID breaks ties), and work
     out the soft list moves that make Active Mods hold those mods and nothing else.
 
     Moves are soft, like dragging mods between the lists: Reset to Progression puts them back and
     Ctrl+Z undoes the whole load. A pin or disable is replaced only where it disagrees with the save."""
-    skipped = set(result.replaced_items) | set(result.merged_items)
-    pack = [item for item in result.required_order if item not in skipped]
-    extras = [item for item in result.extra_ids if item not in skipped and item not in result.required]
-    candidates = [item for item in pack + extras if item not in result.dlc_exclusions]
+    candidates = [item for item in result.required_order + result.extra_ids if item not in result.dlc_exclusions]
     candidate_set = set(candidates)
     by_package: dict[str, list[str]] = {}
     for item_id in candidates:
@@ -195,7 +193,6 @@ def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str,
         if package.startswith("ludeon.rimworld"):
             continue
         steam = save.steam_ids.get(package, "")
-        steam = result.replaced_items.get(steam, result.merged_items.get(steam, steam))
         options = by_package.get(package, [])
         if steam and steam in options:
             wanted.add(steam)
@@ -229,7 +226,9 @@ def plan_save_mod_list(result: ScanResult, save: SaveModList, choices: dict[str,
             overridden.append(item_id)
 
     save_dlcs = {package for package in save.package_ids if package in DLC_PACKAGES}
-    loaded_dlcs = set(existing_ludeon_active_mods(result.mods_config_path, result.local_mods_path)) - set(result.excluded_dlcs)
+    # Picker badges only need the mod count. Read the live DLC list once at review.
+    loaded_dlcs = (set(existing_ludeon_active_mods(result.mods_config_path, result.local_mods_path))
+                   - result.excluded_dlcs) if include_dlc_notes else set()
     return SaveListPlan(
         targets, turn_on, turn_off, overridden, len(wanted), to_subscribe, not_found, dlc_skipped,
         dlc_added=[name for package, name in DLC_PACKAGES.items() if package in save_dlcs and package in result.excluded_dlcs],

@@ -18,7 +18,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 from .config import APP_VERSION, STEAM_RUN_RIMWORLD
-from .errors import user_error_message
+from .errors import steam_result_explanation, user_error_message
 from .updater import (
     LauncherUpdate,
     check_for_update,
@@ -30,19 +30,19 @@ from .updater import (
     start_windows_handoff,
 )
 from .models import ScanResult, WorkshopItem
-from .steam_paths import find_or_install_steamcmd, find_steamcmd, resolved_executable_path, rimworld_is_running
+from .steam_paths import (find_or_install_steamcmd, find_steamcmd, resolved_executable_path,
+                          rimworld_executable, rimworld_is_running, steam_rimworld_executable)
 from .system import launcher_machine, running_under_rosetta
 from .workshop_api import fetch_remote_update_times, load_collection_cache
 from .homebrew import annotate_homebrew, compose_pack, load_homebrew_packs, pack_changes
-from .mod_state import append_activity_log
+from .mod_state import append_activity_lines, append_activity_log
 from .scanning import fetch_required_items, scan_with_required
 from .steam_ugc import (
     STEAM_DOWNLOAD_WAIT_SECONDS,
     STEAM_RESULT_OK,
     rimworld_game_root_from_mods_path,
-    steam_ugc_request,
 )
-from .steam_downloads import parse_steamcmd_update_times, resubscribe_steam_mods
+from .steam_downloads import SteamDownloadTracker, parse_steamcmd_update_times, resubscribe_steam_mods
 from .steamcmd import (
     LocalUpdateCheck,
     SetupCancelled,
@@ -57,22 +57,31 @@ from .steamcmd import (
     workshop_outdated_ids,
 )
 from .mods_config import prepare_live_launch_config
+from .ui_configs import review_before_launch
+from .widgets import on_ui
 from .sorting import get_or_build_sort_result
 from .dialogs import MISSING_MOD_ACTIONS, MissingModsDialog, UnavailableModsDialog
 
 
 class TasksMixin:
     def progress(self, message: str) -> None:
+        self.progress_batch([message])
+
+    def progress_batch(self, messages: list[str]) -> None:
+        if not messages:
+            return
+        message = messages[-1]
         try:
-            line = append_activity_log(message)
+            line = append_activity_log(message) if len(messages) == 1 else append_activity_lines(messages)
         except OSError as exc:
-            line = f"{_dt.datetime.now().strftime('%H:%M:%S')}  {message}\nActivity log could not be saved: {exc}\n"
+            line = "\n".join(messages) + f"\nActivity log could not be saved: {exc}\n"
         with self._activity_lock:
             self._activity_lines.append((line, message))
             if self._activity_scheduled:
                 return
             self._activity_scheduled = True
-        self.after(32, self.flush_activity)
+        if not self.app_closing:
+            self.after(32, self.flush_activity)
 
     def flush_activity(self):
         with self._activity_lock:
@@ -197,9 +206,13 @@ class TasksMixin:
 
     def set_busy(self, message: str) -> None:
         self._busy = True
+        self.header.rowconfigure(1, minsize=max(self.status_height, self.summary_label.winfo_reqheight() + 6))
         self.summary_label.grid_remove()
         self.operation_label.grid()
         self.pack_update_button.state(["disabled"])
+        self.config_button.state(["disabled"])
+        self.config_sidebar.set_busy(True)
+        self.config_review_button.state(["disabled"])
         self.local_updates_button.state(["disabled"])
         self.refresh_button.set_enabled(False)
         for button in (self.save_button, self.export_list_button, self.import_list_button):
@@ -237,11 +250,15 @@ class TasksMixin:
     def clear_busy(self) -> None:
         self._busy = False
         self.operation_label.grid_remove()
+        self.header.rowconfigure(1, minsize=self.status_height)
         self.summary_label.grid()
         self.pack_update_button.state(["!disabled"])
+        self.config_button.state(["!disabled"])
+        self.config_sidebar.set_busy(False)
+        self.config_review_button.state(["!disabled"])
         self.local_updates_button.state(["!disabled"])
         self.refresh_button.set_enabled(True)
-        for button in (self.save_button, self.export_list_button, self.import_list_button):
+        for button in (self.export_list_button, self.import_list_button):
             button.state(["!disabled"])
         if self.launcher_update:
             self.update_button.configure(state="normal")
@@ -253,7 +270,7 @@ class TasksMixin:
         self.update_reset_pack_button()
         if self.current_result is not None:
             self.update_missing_download_button()
-            self.update_pending_badge()
+        self.update_pending_badge()
 
         self.mod_selection_changed(self.selected_tree)
         if getattr(self, "steam_queue", None) and not self.steam_runner_active:
@@ -272,7 +289,8 @@ class TasksMixin:
             try:
                 target()
             finally:
-                self.after(0, self.clear_busy)
+                if not self.app_closing:
+                    self.after(0, self.clear_busy)
 
         self.run_worker(wrapped)
 
@@ -284,19 +302,22 @@ class TasksMixin:
         required: dict[str, WorkshopItem],
         progress,
     ) -> ScanResult:
-        self.save_configured_paths()
+        def inputs():
+            self.save_configured_paths()
+            return (Path(self.workshop_path.get().strip()), Path(self.local_mods_path.get().strip()),
+                    Path(self.mods_config_path.get().strip()), self.exclude_cosmetics.get(),
+                    self.selected_excluded_dlcs(), self.scan_revision)
+
+        workshop, local, config, cosmetics, dlcs, revision = on_ui(self, inputs)
         # Homebrew packs apply on top of whatever Progression list is passed in.
         packs = load_homebrew_packs()
         composed, removed = compose_pack(required, packs)
         result = scan_with_required(
-            composed,
-            Path(self.workshop_path.get()),
-            Path(self.local_mods_path.get()),
-            Path(self.mods_config_path.get()),
-            progress,
-            exclude_cosmetics=self.exclude_cosmetics.get(),
-            excluded_dlcs=self.selected_excluded_dlcs(),
+            composed, workshop, local, config, progress, exclude_cosmetics=cosmetics,
+            excluded_dlcs=dlcs, defer_titles=True,
         )
+        if self.app_closing or revision != self.scan_revision:
+            raise RuntimeError("File locations or filters changed during the scan. Refresh the mod lists and try again.")
         return annotate_homebrew(result, removed, packs)
 
     def apply_updates_before_launch(
@@ -383,7 +404,6 @@ class TasksMixin:
         decision = {"accepted": False}
         def ask():
             try:
-                self.current_result = result
                 self.render_result(result)
                 rows = []
                 for item_id in item_ids:
@@ -449,8 +469,7 @@ class TasksMixin:
         if self.steamcmd_stop is not None:
             return  # Another run started meanwhile.
         self.stop_downloads_button.pack_forget()
-        if not self.local_updates_button.winfo_manager():
-            self.local_updates_button.pack(side="left", padx=(0, 5), before=self.pack_update_button)
+        self.refresh_local_update_buttons(self.current_result)
         self.after_idle(self.fit_header)
 
     def stop_downloads(self) -> None:
@@ -462,6 +481,23 @@ class TasksMixin:
         self.stop_downloads_button.configure(text="Stopping…", state="disabled")
 
     # --- Checking local mods for updates ------------------------------------------------------
+    def refresh_local_update_buttons(self, result: ScanResult | None) -> None:
+        eligible = result is not None and bool(local_update_target_ids(result))
+        settings = self.settings_local_updates_button
+        if eligible and not settings.winfo_manager():
+            settings.pack(side="left", padx=(16, 0))
+        elif not eligible:
+            settings.pack_forget()
+
+        header = self.local_updates_button
+        show = eligible and not self.stop_downloads_button.winfo_manager()
+        if show != bool(header.winfo_manager()):
+            if show:
+                header.pack(side="left", padx=(0, 5), before=self.pack_update_button)
+            else:
+                header.pack_forget()
+            self.after_idle(self.fit_header)
+
     def check_local_updates_clicked(self) -> None:
         """From the header or Settings > Advanced (its messages show over whichever is open)."""
         parent = self.settings_window if self.settings_window.state() != "withdrawn" else self
@@ -509,7 +545,6 @@ class TasksMixin:
                 snapshot.update(result.required)
                 fresh = self.scan_paths_with_required(snapshot, self.progress)
                 sort_result = get_or_build_sort_result(fresh, self.progress)
-                self.current_result, self.current_sort_result = fresh, sort_result
                 self.after(0, lambda: self.render_result(fresh, sort_result))
             except SetupCancelled as exc:
                 self.progress(str(exc))
@@ -608,7 +643,6 @@ class TasksMixin:
 
         def ask() -> None:
             try:
-                self.current_result = result
                 self.render_result(result)
                 decision["action"] = self.prompt_missing_mods(item_ids)
             finally:
@@ -634,14 +668,14 @@ class TasksMixin:
                   if item_id in missing and item_id in result.broken_subscription_ids]
         targets = [item_id for item_id in download_target_ids(result)
                    if item_id in missing and item_id.isdigit() and not (workshop / item_id).is_dir() and item_id not in broken]
+        tracker = SteamDownloadTracker(workshop)  # Start reading logs before Steam handles the request.
+        failures: dict[str, str] = {}
         fixed: list[str] = []
         if broken:
             # Steam has these but left their folders empty: re-subscribe so it downloads them again.
             fixed, failures, _account = resubscribe_steam_mods(game_root, broken, workshop, self.progress, self.mod_change_name)
-            for item_id, reason in failures.items():
-                self.progress(f"{self.mod_change_name(item_id)} ({item_id}): {reason}.")
         if targets or fixed:
-            report = steam_ugc_request(game_root, "subscribe", targets) if targets else {}
+            report = self.subscribe_batch(game_root, targets, result=result) if targets else {}
             results = report.get("results", {})
             subscribed = [item_id for item_id in targets if results.get(item_id, {}).get("result") == STEAM_RESULT_OK]
             account = f" as {report['user']}" if report.get("user") else ""
@@ -649,28 +683,73 @@ class TasksMixin:
                 self.progress(f"Subscribed to {self.mod_change_name(item_id)} ({item_id}) on Steam{account}.")
             for item_id in set(targets) - set(subscribed):
                 entry = results.get(item_id, {})
-                self.progress(f"Steam could not subscribe to {self.mod_change_name(item_id)} ({item_id}): {entry.get('error') or 'Steam result ' + str(entry.get('result', 0))}.")
+                failures[item_id] = "Steam could not subscribe: " + steam_result_explanation(entry)
             subscribed += fixed
+            tracker.add(subscribed)
             deadline = time.monotonic() + STEAM_DOWNLOAD_WAIT_SECONDS
-            while subscribed:
-                arrived = sum((workshop / item_id / "About" / "About.xml").is_file() for item_id in subscribed)
-                self.update_busy_download_progress(arrived, len(subscribed))
-                if arrived == len(subscribed) or time.monotonic() > deadline:
+            while tracker.active:
+                tracker.poll()
+                checks = tracker.due_subscription_checks()
+                if checks:
+                    self.check_steam_subscriptions(tracker, checks)
+                arrived, failed = tracker.results()
+                failures.update(failed)
+                self.update_busy_download_progress(len(arrived), len(subscribed))
+                if not tracker.active or time.monotonic() >= deadline:
                     break
                 time.sleep(2)
             result = self.scan_paths_with_required(required_snapshot, self.progress)
+        for item_id, reason in failures.items():
+            self.progress(f"{self.mod_change_name(item_id)} ({item_id}): {reason}.")
         remaining = download_target_ids(result)
-        if remaining:
-            count = f"{len(remaining)} mod{'s' if len(remaining) != 1 else ''}"
+        unresolved = [item_id for item_id in remaining if item_id in failures]
+        if unresolved:
+            lines = [f"• {self.mod_change_name(i)}: {failures[i]}" for i in unresolved[:5]]
+            if len(unresolved) > 5:
+                lines.append(f"…and {len(unresolved) - 5} more. See the activity log for details.")
+            raise RuntimeError("RimWorld wasn't started. Steam couldn't prepare these mods:\n\n" + "\n".join(lines))
+        waiting = tracker.waiting_ids()
+        if remaining or waiting:
+            count = len(set(remaining) | set(waiting))
             raise RuntimeError(
-                f"{count} still aren't ready, so RimWorld wasn't started. Steam may still be downloading. "
-                "Press PLAY NOW again in a minute, or use Download Local Copy in Missing Mods."
+                f"{count} mod{'s are' if count != 1 else ' is'} still not ready, so RimWorld wasn't started. "
+                "Check Steam Downloads and try Play Now again, or use Download Local Copy in Missing Mods."
             )
         return result
 
+    def play_executable(self) -> Path | None:
+        """Resolve before setup. None means Steam, while cancelling aborts the worker."""
+        configured = on_ui(self, self.rimworld_path.get)
+        if configured:
+            binary = rimworld_executable(Path(configured))
+            if binary:
+                return binary
+        elif steam_rimworld_executable():
+            return None
+
+        done = threading.Event()
+        selected = None
+
+        def ask() -> None:
+            nonlocal selected
+            try:
+                selected = self.choose_rimworld(launching=True)
+            finally:
+                done.set()
+
+        self.after(0, ask)
+        done.wait()
+        if selected is None:
+            raise SetupCancelled("Play Now cancelled before setup. No RimWorld executable was chosen.")
+        return selected
+
     def play_now(self) -> None:
-        auto_update = self.auto_update_on_launch.get()
-        missing_action = self.missing_mods_action.get()
+        def launch_settings():
+            self.auto_detect_invalid_paths()
+            return (Path(self.workshop_path.get().strip()), Path(self.local_mods_path.get().strip()),
+                    self.steamcmd_path.get().strip(), self.auto_update_on_launch.get(),
+                    self.missing_mods_action.get(), getattr(self, "scan_revision", None))
+
         def worker() -> None:
             old_env = os.environ.get("STEAMCMD")
             try:
@@ -678,15 +757,22 @@ class TasksMixin:
                     self.after(0, lambda: messagebox.showinfo("Close RimWorld",
                                "Close RimWorld before restoring the live profile or starting another session."))
                     return
-                self.auto_detect_invalid_paths()
-                workshop = Path(self.workshop_path.get())
-                game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
-                steamcmd = self.steamcmd_path.get().strip()
+                executable = self.play_executable()
+                workshop, local, steamcmd, auto_update, missing_action, revision = on_ui(self, launch_settings)
+
+                def check_settings():
+                    if getattr(self, "app_closing", False):
+                        raise SetupCancelled("Launcher is closing.")
+                    if revision != getattr(self, "scan_revision", None):
+                        raise SetupCancelled("Play Now cancelled because file locations or filters changed. Try again.")
+
+                game_root = rimworld_game_root_from_mods_path(local)
                 if steamcmd:
                     os.environ["STEAMCMD"] = steamcmd
 
                 self.progress("Play Now started.")
                 required_snapshot = fetch_required_items(self.progress, refresh_titles=False)
+                check_settings()
                 result = self.scan_paths_with_required(required_snapshot, self.progress)
                 if auto_update:
                     result = self.apply_updates_before_launch(result, required_snapshot)
@@ -710,36 +796,44 @@ class TasksMixin:
                         launch_without = True
                         self.progress(f"Launching without {len(pending_downloads)} missing mods, as chosen.")
 
+                check_settings()
                 if result.duplicate_local_copies and self.ask_duplicate_cleanup(result):
                     move_duplicate_local_copies(result, self.progress)
                     result = self.scan_paths_with_required(required_snapshot, self.progress)
 
                 if result.missing_ids and not launch_without:
-                    self.current_result = result
                     self.after(0, lambda: self.render_result(result))
                     raise RuntimeError(f"Cannot launch yet: {len(result.missing_ids)} required mods are still missing.")
 
                 if result.unregistered_ids and not launch_without:
-                    self.current_result = result
                     self.after(0, lambda: self.render_result(result))
                     raise RuntimeError(
                         f"Steam hasn't made {len(result.unregistered_ids)} mod(s) ready for RimWorld yet. "
                         "Try downloading them again, or check the Local Mods folder in Settings > File Locations."
                     )
-                self.current_result = result
+                check_settings()
                 try:
+                    review_before_launch(self, result)
+                    check_settings()
                     sort_result = prepare_live_launch_config(result, self.progress, allow_missing=launch_without)
+                except SetupCancelled:
+                    raise
                 except (RuntimeError, OSError):
                     self.after(0, lambda: self.render_result(result))
                     raise
-                self.current_result = result
-                self.current_sort_result = sort_result
+                check_settings()
                 self.after(0, lambda: self.render_result(result, sort_result))
-                self.progress("Launching RimWorld through Steam...")
-                webbrowser.open(STEAM_RUN_RIMWORLD)
+                if executable is None:
+                    self.progress("Launching RimWorld through Steam...")
+                    webbrowser.open(STEAM_RUN_RIMWORLD)
+                else:
+                    self.progress(f"Launching RimWorld from {executable}...")
+                    subprocess.Popen([str(executable)], cwd=str(executable.parent))
             except SetupCancelled as exc:
                 self.progress(str(exc))
             except (RuntimeError, OSError, urllib.error.URLError, subprocess.SubprocessError) as exc:
+                if getattr(self, "app_closing", False):
+                    return
                 self.progress(f"Play Now failed: {exc}")
                 error = user_error_message(exc)
                 self.after(0, lambda: messagebox.showerror("Play Now failed", error))
@@ -759,7 +853,6 @@ class TasksMixin:
             try:
                 result = self.scan_paths(self.progress)
                 sort_result = get_or_build_sort_result(result, self.progress)
-                self.current_result = result
                 self.after(0, lambda: self.render_result(result, sort_result))
                 added, removed = pack_changes(previous, load_collection_cache())
                 if added or removed:

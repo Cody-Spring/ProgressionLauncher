@@ -119,7 +119,6 @@ def write_mods_config(
     progress,
     sort_result: SortResult | None = None,
 ) -> Path:
-    verify_merged_replacements(result)
     sort_result = sort_result or get_or_build_sort_result(result, progress)
     forbidden = result.excluded_dlcs | {
         result.installed_package_ids[item] for item in result.dlc_exclusions if item in result.installed_package_ids
@@ -215,8 +214,9 @@ def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: b
     if not pinned_packages <= set(sort_result.package_ids):
         raise RuntimeError("Cannot launch: the prepared load order omitted an Always Enabled mod.")
     write_mods_config(result, progress, sort_result)
-    active = set(existing_active_mods(result.mods_config_path))
-    if active != set(sort_result.package_ids) or not pinned_packages <= active:
+    active = raw_active_mods(result.mods_config_path)
+    expected = [package.lower() for package in config_package_ids(result, sort_result.package_ids)]
+    if active != expected:
         raise RuntimeError("Cannot launch: ModsConfig.xml does not match the prepared active mod list.")
     progress(f"Verified live ModsConfig.xml: {len(active)} active mods, including {len(pinned_packages)} Always Enabled mods.")
     return sort_result
@@ -226,4 +226,4 @@ def prepare_live_launch_config(result: ScanResult, progress, *, allow_missing: b
 from .models import ScanResult, SortResult
 from .mod_state import config_package_ids, mod_item_sort_key
 from .steam_ugc import backup_file, rimworld_game_root_from_mods_path
-from .sorting import get_or_build_sort_result, save_cached_sort_result, verify_merged_replacements
+from .sorting import get_or_build_sort_result, save_cached_sort_result

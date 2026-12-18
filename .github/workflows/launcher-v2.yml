@@ -1,0 +1,66 @@
+name: Build native launcher v2
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    tags: ['v2.*']
+    paths: ['native/**', 'assets/**', '.github/workflows/launcher-v2.yml']
+  pull_request:
+    paths: ['native/**', 'assets/**', '.github/workflows/launcher-v2.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Native v2 / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: Windows-x64
+            asset: ProgressionLauncher-v2.exe
+          - os: macos-26-intel
+            target: macOS-x86_64
+            asset: ProgressionLauncher-v2-macOS-x86_64.zip
+          - os: macos-26
+            target: macOS-arm64
+            asset: ProgressionLauncher-v2-macOS-arm64.zip
+          - os: ubuntu-24.04
+            target: Linux-x86_64
+            asset: ProgressionLauncher-v2-Linux-x86_64.zip
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Linux graphics and build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev pkg-config \
+            libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev libudev-dev libdbus-1-dev unzip
+      - name: Check pinned Rust toolchain
+        run: rustc -vV
+      - name: Run Rust tests
+        run: python build.py --test
+      - name: Package native launcher and checksum
+        run: python build.py
+      - name: Verify packaged launcher with offline Steam stub
+        run: python tests/steam_helper.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Progression-Launcher-v2-${{ matrix.target }}
+          path: |
+            dist/native/${{ matrix.asset }}
+            dist/native/${{ matrix.asset }}.sha256
+          if-no-files-found: error
+          compression-level: 0

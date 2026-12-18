@@ -30,7 +30,13 @@ from launcher import (
     steam_ugc,
     steam_downloads,
     steamcmd,
+    fast_subscribe,
     mods_config,
+    config_merge,
+    config_presets,
+    ferny_configs,
+    config_dialogs,
+    ui_configs,
     sorting,
     widgets,
     dialogs,
@@ -52,6 +58,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 _MODULES = [config, updater, system, models, steam_paths, workshop_api, homebrew, theme, mod_state, saves, scanning, steam_ugc, steam_downloads, steamcmd, mods_config, sorting, widgets, dialogs, save_dialogs, mod_list_view, ui_layout, ui_mod_lists, ui_details, ui_settings, ui_steam, ui_tasks, ui_pack_updates, ui_load_order, app]
+_MODULES.extend([fast_subscribe, config_merge, config_presets, ferny_configs, config_dialogs, ui_configs])
 _MISSING = object()
 
 

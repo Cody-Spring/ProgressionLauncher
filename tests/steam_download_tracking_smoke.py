@@ -107,8 +107,9 @@ with tempfile.TemporaryDirectory() as temp:
     tracker.add(['111', '222', '333', '444'])
     tracker.set_sizes({'111': 1000, '222': 2000})
     tracker.poll()
-    assert tracker.status_text('111') == 'Downloading · Waiting for Steam to start', tracker.status_text('111')
-    assert tracker.status_text('222') == 'Downloading · Waiting for Steam to start', 'Earlier log lines are ignored'
+    assert tracker.status_text('111') == 'Waiting for Steam to start', tracker.status_text('111')
+    assert tracker.status_text('222') == 'Waiting for Steam to start', 'Earlier log lines are ignored'
+    assert tracker.summary() == 'Waiting for Steam to start 4 downloads…'
 
     workshop_log(logs, 'Subscribed to item 111 @ Wed Dec  2 16:18:48 2026',
                  'Detected workshop change (latest from server) : changed cached item 111, new manifest 9001',
@@ -121,7 +122,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert tracker.poll()
     assert tracker.manifests == {'9001': '111', '9002': '222'}
     assert tracker.status_text('111') == 'Downloading · 50%', tracker.status_text('111')
-    assert tracker.summary().startswith('Steam is downloading 4 mods'), tracker.summary()
+    assert tracker.summary() == 'Steam is downloading 1 mod · 50% · 3 queued…', tracker.summary()
 
     # A line Steam is still writing is read once it ends.
     with open(logs / 'workshop_log.txt', 'a', newline='\n') as handle:
@@ -162,7 +163,7 @@ with tempfile.TemporaryDirectory() as temp:
     wall.now += 400
     clock.now += app.STEAM_DOWNLOAD_STALL_SECONDS + 10
     tracker.poll()
-    assert tracker.items['222'].state == 'failed' and 'stopped working on it' in tracker.items['222'].error, tracker.items['222']
+    assert tracker.items['222'].state == 'failed' and 'No download activity' in tracker.items['222'].error
     assert not tracker.active
     done, failed = tracker.results()
     assert done == ['111'] and set(failed) == {'222', '333', '444'}
@@ -203,6 +204,72 @@ with tempfile.TemporaryDirectory() as temp:
         ui.render_result(result)
         ui.update()
 
+        # A cleanup event is ambiguous. Check the current state only after the grace period.
+        clock = Clock()
+        sync = app.SteamDownloadTracker(workshop, clock=clock)
+        ids = ['801', '802', '803', '804', '805', '806', '807', '808']
+        sync.add(ids)
+        for i in ids:
+            workshop_log(logs, f'Subscribed to item {i}', f'removing unsubscribed item {i}')
+        sync.poll()
+        assert sync.summary() == 'Waiting for Steam to start 8 downloads…'
+        clock.now += 9
+        assert not sync.due_subscription_checks()
+        workshop_log(logs, 'Subscribed to item 805', 'Unsubscribed from item 806')
+        mod(workshop / '807', 'Arrived', 'test.arrived')
+        write_manifest(acf, ['111', '807'])
+        (staging / '808').mkdir()
+        (staging / '808' / 'part.bin').write_bytes(b'x')
+        clock.now += 1
+        sync.poll()
+        assert sync.results() == (['807'], {})
+        assert sync.due_subscription_checks() == ids[:4]
+        states = {'801': {'state': 1}, '802': {'state': 32}, '803': {'state': 0}}
+        with patch.object(app, 'steam_ugc_request', side_effect=[
+                {'results': states}, {'results': {'803': {'result': 1}}}]) as calls:
+            ui.check_steam_subscriptions(sync, sync.due_subscription_checks())
+            assert [call.args[1:] for call in calls.call_args_list] == [
+                ('state', ids[:4]), ('redownload', ['803'])], 'Only the confirmed lost subscription needs a retry'
+        assert not sync.due_subscription_checks()
+        assert sync.items['804'].resubscribes == 0, 'An omitted state is not a negative answer'
+        workshop_log(logs, 'Subscribed to item 809', 'removing unsubscribed item 809')
+        sync.add(['809'])
+        sync.poll()
+        clock.now += 10
+        assert not sync.subscriptions_to_retry(sync.due_subscription_checks(), {'809': {'state': 17}})
+        assert sync.status_text('809') == 'Downloading on Steam'
+        for delay in (30, 60, 60):
+            workshop_log(logs, 'Subscribed to item 803', 'removing unsubscribed item 803')
+            sync.poll()
+            clock.now += delay
+            assert sync.due_subscription_checks() == ['803']
+            retry = sync.subscriptions_to_retry(['803'], states)
+        assert not retry and 'after 3 retries' in sync.results()[1]['803']
+
+        workshop_log(logs, 'Subscribed to item 804', 'removing unsubscribed item 804')
+        sync.poll()
+        clock.now += 10
+        with patch.object(app, 'steam_ugc_request', side_effect=RuntimeError('offline')) as calls:
+            ui.check_steam_subscriptions(sync, sync.due_subscription_checks())
+            assert calls.call_count == 1 and calls.call_args.args[1] == 'state'
+            assert sync.items['804'].state == 'queued' and not sync.due_subscription_checks()
+
+        # A stale reply must not override an arrival or a user removal during the check.
+        workshop_log(logs, 'removing unsubscribed item 801', 'removing unsubscribed item 802')
+        sync.poll()
+        clock.now += 10
+        def late_state(root, action, ids, **kwargs):
+            assert action == 'state' and ids == ['801', '802']
+            mod(workshop / '801', 'Late arrival', 'test.late')
+            write_manifest(acf, ['111', '807', '801'])
+            sync.drop(['802'])
+            return {'results': {i: {'state': 0} for i in ids}}
+        with patch.object(app, 'steam_ugc_request', side_effect=late_state) as calls:
+            ui.check_steam_subscriptions(sync, sync.due_subscription_checks())
+            assert calls.call_count == 1 and sync.items['801'].state == 'done'
+            assert sync.items['802'].state == 'dropped'
+        ui.update()
+
         outcome = {}
 
         def pump(until, seconds=10):
@@ -215,17 +282,23 @@ with tempfile.TemporaryDirectory() as temp:
         def scenario():
             try:
                 def fake_steam(game_root, action, ids, **_):
+                    assert action == 'subscribe'
                     workshop_log(logs, *(f'Subscribed to item {i} @ now' for i in ids),
+                                 *(f'removing unsubscribed item {i}' for i in ids),
                                  *(f'Detected workshop change (latest from server) : changed cached item {i}, new manifest 97{i}' for i in ids))
                     return {'ok': True, 'user': 'Tester', 'results': {i: {'result': app.STEAM_RESULT_OK} for i in ids}}
 
-                with patch.object(app, 'steam_ugc_request', side_effect=fake_steam), \
+                with patch.object(app, 'steam_ugc_request', side_effect=fake_steam) as requests, \
                         patch.object(app, 'fetch_workshop_sizes', return_value={'777': 4000}), \
                         patch.object(ui, 'watch_subscription_changes') as watch:
-                    ui.run_steam_subscription('subscribe', ['777'])
-                    pump(lambda: ui.download_marks.get('777', '').startswith('Downloading'))
+                    ui.missing_subscribe_button.invoke()
+                    ui.subscribe_missing()
+                    pump(lambda: ui.download_marks.get('777') == 'Waiting for Steam to start')
                     assert ui._busy and ui.steam_runner_active, 'Still spinning while Steam downloads'
-                    pump(lambda: ui.missing_tree.item('missing:777', 'status_text') == 'Downloading · Waiting for Steam to start')
+                    pump(lambda: ui.missing_tree.item('missing:777', 'status_text') == 'Waiting for Steam to start')
+                    assert ui.busy_message.get() == 'Waiting for Steam to start 1 download…'
+                    assert ui.missing_subscribe_button.instate(['disabled'])
+                    ui.subscribe_missing()
                     assert ui.missing_tree.item('missing:777', 'status') == 'waiting'
 
                     content_log(logs, 'Downloading 9 chunks for depot 294100 (97777)')
@@ -240,6 +313,7 @@ with tempfile.TemporaryDirectory() as temp:
                     mod(workshop / '777', 'Big Mod', 'test.big')
                     write_manifest(acf, ['111', '777'])
                     pump(lambda: not ui._busy)
+                    requests.assert_called_once()
                     ui.update()
                 outcome['watch'] = watch
             except BaseException as exc:  # noqa: B902 - reported after the loop

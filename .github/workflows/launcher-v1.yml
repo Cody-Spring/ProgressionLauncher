@@ -1,0 +1,48 @@
+name: Build classic launcher v1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Package Windows executable and checksum
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m pip install pillow pyinstaller
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --onefile --windowed --name ProgressionLauncher --icon assets/launcher.ico --additional-hooks-dir packaging/hooks --add-data "assets;assets" --add-data "collection_cache.json;." progressor.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $file = Get-Item dist/ProgressionLauncher.exe
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText($file.FullName + '.sha256', "$hash  $($file.Name)`n")
+      - name: Package Linux test archive and checksum
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+          sed 's/\r$//' build_linux.sh > .build-classic.sh
+          bash .build-classic.sh
+          cd dist
+          sha256sum -c ProgressionLauncher-Linux-*.tar.gz.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Progression-Launcher-v1-${{ runner.os }}
+          path: |
+            dist/ProgressionLauncher.exe*
+            dist/ProgressionLauncher-Linux-*.tar.gz*
+          compression-level: 0
+          if-no-files-found: error

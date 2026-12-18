@@ -32,6 +32,7 @@ from .steam_paths import (
     default_mods_config_path,
     default_workshop_path,
     find_steamcmd,
+    mods_for_executable,
     resolved_executable_path,
     startup_local_mods_path,
 )
@@ -50,6 +51,7 @@ from .steam_ugc import STEAM_UGC_ARG, run_steam_ugc_helper
 from .steam_downloads import SteamDownloadTracker
 from .dialogs import MISSING_MOD_ACTIONS, SteamJob
 from .ui_layout import LayoutMixin
+from .ui_configs import ConfigMixin
 from .ui_mod_lists import ModListsMixin
 from .ui_details import DetailsMixin
 from .ui_settings import SettingsMixin
@@ -59,7 +61,7 @@ from .ui_pack_updates import PackUpdatesMixin
 from .ui_load_order import LoadOrderMixin
 
 
-class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, SteamActionsMixin, TasksMixin, PackUpdatesMixin, LoadOrderMixin, tk.Tk):
+class ProgressorApp(LayoutMixin, ConfigMixin, ModListsMixin, DetailsMixin, SettingsMixin, SteamActionsMixin, TasksMixin, PackUpdatesMixin, LoadOrderMixin, tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(APP_NAME)
@@ -77,9 +79,13 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         self.workshop_path = tk.StringVar(
             value=str(saved_settings.get("workshop_path") or default_workshop_path())
         )
-        self.local_mods_path = tk.StringVar(
-            value=str(startup_local_mods_path(saved_settings.get("local_mods_path"), Path(self.workshop_path.get())))
-        )
+        self.rimworld_path = tk.StringVar(value=saved_settings.get("rimworld_path", ""))
+        local = saved_settings.get("local_mods_path")
+        if self.rimworld_path.get() and (not local or not Path(local).is_dir()):
+            local = mods_for_executable(Path(self.rimworld_path.get()))
+        else:
+            local = startup_local_mods_path(local, Path(self.workshop_path.get()))
+        self.local_mods_path = tk.StringVar(value=str(local))
         self.mods_config_path = tk.StringVar(
             value=str(saved_settings.get("mods_config_path") or default_mods_config_path())
         )
@@ -92,13 +98,18 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         self.auto_update_on_launch = BooleanVar(
             value=saved_settings.get("auto_update_on_launch") is True
         )
+        self.fast_subscribe = tk.BooleanVar(value=saved_settings.get("fast_subscribe", False))
+        self.importing_workshop = False
         self.steamcmd_workers = tk.IntVar(value=int(saved_settings.get("steamcmd_workers", DEFAULT_STEAMCMD_WORKERS)))
         # Set while SteamCMD downloads run: Stop downloads sets it (see TasksMixin.stoppable_downloads).
         self.steamcmd_stop: threading.Event | None = None
         self.close_after_downloads = False
         self.exclude_cosmetics = BooleanVar(value=saved_settings.get("exclude_cosmetics") is True)
+        self.show_game_filter = BooleanVar(value=saved_settings.get("show_game_filter") is True)
         self.check_pack_on_launch = BooleanVar(value=saved_settings.get("check_pack_on_launch") is not False)
         self.details_side = tk.StringVar(value="left" if saved_settings.get("details_side") == "left" else "right")
+        self.config_layout = tk.StringVar(value=saved_settings.get("config_layout", "popup"))
+        self.config_panel_open = BooleanVar(value=saved_settings.get("config_panel_open", True))
         # auto: collapsed at start and opens when you click a mod. open / closed: what you last chose with the handle.
         saved_panel = saved_settings.get("details_panel")
         self.details_panel = tk.StringVar(value=saved_panel if saved_panel in ("auto", "open", "closed") else "auto")
@@ -170,12 +181,24 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         self.pack_spinner: list = []
         self.pack_spinner_index = 0
 
+        self.scan_revision = 0
+        def settings_changed(*_):
+            self.scan_revision += 1
+        for variable in (self.workshop_path, self.local_mods_path, self.mods_config_path, self.rimworld_path,
+                         self.exclude_cosmetics, *self.dlc_choices.values()):
+            variable.trace_add("write", settings_changed)
         self._build_ui()
+        self.mods_config_path.trace_add("write", lambda *_: self.refresh_config_panel())
         # Every window with a title bar (this one, Settings, dialogs) gets the navy title bar.
         for window_class in ("Tk", "Toplevel"):
             self.bind_class(window_class, "<Map>", self.window_mapped, add="+")
         self.protocol("WM_DELETE_WINDOW", self.close_app)
         self.setup_mac_app_menu()
+        if self.finish_import_button.winfo_manager():
+            self.after_idle(lambda: messagebox.showwarning(
+                "Unfinished Steam import",
+                "Open Steam and sign in to the original account. Choose Settings > Advanced > Finish import "
+                "to check the interrupted subscriptions.", parent=self))
         self.after(1, self.load_installed_on_startup)
         self.folder_snapshot: frozenset | None = None
         self.folder_change_seen: frozenset | None = None
@@ -418,12 +441,19 @@ class ProgressorApp(LayoutMixin, ModListsMixin, DetailsMixin, SettingsMixin, Ste
         return "break"
 
     def destroy(self) -> None:
+        self.app_closing = True
+        if getattr(self, "config_timer", None) is not None:
+            self.after_cancel(self.config_timer)
+            self.config_timer = None
         if getattr(self, "folder_watch_timer", None) is not None:
             self.after_cancel(self.folder_watch_timer)
             self.folder_watch_timer = None
         super().destroy()
 
     def close_app(self) -> None:
+        if self.importing_workshop:
+            messagebox.showinfo("Finishing Steam subscriptions", "Wait for Steam to reopen and the import to finish before quitting.", parent=self)
+            return
         if self.update_in_progress:
             return
         if self.steamcmd_stop is not None:

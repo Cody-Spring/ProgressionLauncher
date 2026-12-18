@@ -22,10 +22,10 @@ app.STEAM_REMOVAL_WAIT_SECONDS = 0.5  # The fake Steam never removes anything it
 
 W = app.WorkshopItem
 old = {'1': W('Core', '1', 'Alpha'), '2': W('Core', '2', 'Bravo'), '3': W('Core', '3', 'Gone Already', True)}
-new = {'1': W('Core', '1', 'Alpha'), '4': W('Cosmetics', '4', 'Delta'), '2': W('Core', '2', 'Bravo', True)}
+new = {'1': W('Core', '1', 'Alpha'), '4': W('Cosmetics', '4', 'Delta')}
 added, removed = app.pack_changes(old, new)
 assert [i.item_id for i in added] == ['4'], added
-assert [i.item_id for i in removed] == ['2'], 'A newly deleted entry counts as removed'
+assert [i.item_id for i in removed] == ['2'], 'A missing ID counts as removed'
 assert app.pack_changes(old, dict(old)) == ([], [])
 retitled = {k: W(v.collection, v.item_id, v.title + ' (new title)', v.deleted) for k, v in old.items()}
 assert app.pack_changes(old, retitled) == ([], []), 'Title changes are not pack changes'
@@ -165,6 +165,28 @@ with tempfile.TemporaryDirectory() as temp:
         dialog.POLL_MS = 20
         requests.clear()
         captured = {}
+        # Neither an offline check nor a restored, unavailable member authorizes bulk deletion.
+        with patch.object(app, 'steam_ugc_request') as steam, patch.object(ui, 'ask_removal', return_value=True), \
+                patch.object(app.messagebox, 'showwarning') as warning:
+            with patch.object(app, 'fetch_required_items', side_effect=RuntimeError('offline')) as fetch:
+                dialog.remove_all_button.invoke()
+                ui.update()
+                assert fetch.call_args.kwargs['api_only'] and not fetch.call_args.kwargs['save_cache']
+                assert not fetch.call_args.kwargs['fallback_to_cache']
+            assert warning.call_count == 1 and bravo.state == 'todo'
+            restored = dict(new)
+            restored['2'] = W('Core', '2', 'Bravo', True)
+            with patch.object(app, 'fetch_required_items', return_value=restored):
+                dialog.remove_all_button.invoke()
+                ui.update()
+            assert warning.call_count == 2 and not dialog.winfo_exists()
+            assert ui.pending_pack_items is None and ui.pack_button_state == 'idle'
+            steam.assert_not_called()
+            assert (workshop / '2').exists() and app.load_collection_cache() == old
+        ui.finish_pack_update_check(new, None, interactive=True)
+        dialog = ui.pack_changes_dialog
+        dialog.POLL_MS = 20
+
         def fake_scan(required, progress):
             captured['ids'] = set(required)
             return app.scan_with_required(required, workshop, local, config, progress)
@@ -177,8 +199,9 @@ with tempfile.TemporaryDirectory() as temp:
         with patch.object(app, 'steam_ugc_request', side_effect=steam_and_arrive), \
                 patch.object(ui, 'scan_paths_with_required', side_effect=fake_scan):
             asked = []
-            with patch.object(ui, 'ask_removal', side_effect=lambda *a, **k: asked.append(a) or True):
+            with patch.object(ui, 'ask_removal', side_effect=lambda *a, **k: asked.append(a) or True), patch.object(app, 'fetch_required_items', return_value=new):
                 dialog.remove_all_button.invoke()
+                ui.update()
             assert len(asked) == 1 and 'Bravo' in asked[0][1], 'Bulk removal uses the launcher\'s removal prompt'
             dialog.subscribe_all_button.invoke()
             for _ in range(200):
@@ -195,8 +218,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert ('remove', ['2']) not in requests and ('unsubscribe', ['2']) in requests and ('subscribe', ['4']) in requests, requests
         assert not (workshop / '2').exists(), 'Removed mod deleted'
         assert all(row.state == 'done' for row in dialog.rows), [(r.item_id, r.state, r.message) for r in dialog.rows]
-        assert captured['ids'] == {'1', '4', '2'}
-        assert set(app.load_collection_cache()) == {'1', '4', '2'} and app.load_collection_cache()['2'].deleted
+        assert captured['ids'] == {'1', '4'}
+        assert set(app.load_collection_cache()) == {'1', '4'}
         assert ui.pack_button_state == 'idle' and ui.pending_pack_items is None
         assert button.cget('text') == 'Look for Progression updates'
         assert dialog.winfo_exists() and dialog.heading.cget('text') == 'Progression is up to date' and dialog.apply_button.cget('text') == 'Done'
@@ -210,7 +233,7 @@ with tempfile.TemporaryDirectory() as temp:
             scan.assert_not_called()
         dialog = ui.pack_changes_dialog
         assert dialog.winfo_exists() and [row.item_id for row in dialog.rows] == ['7']
-        assert set(app.load_collection_cache()) == {'1', '4', '2'}
+        assert set(app.load_collection_cache()) == {'1', '4'}
         dialog.destroy()
         with patch.object(app, 'fetch_required_items', return_value=dict(new)):
             ui.pending_pack_items = None; ui.set_pack_button_state('idle')

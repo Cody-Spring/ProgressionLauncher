@@ -51,9 +51,12 @@ with tempfile.TemporaryDirectory() as temp:
         assert ui.tree.item('active:20000001', 'category') == 'pack'
         app.write_mods_config(result, lambda _: None)
         assert '<li>test.harmony</li>' in config.read_text()
+        ui.update_pending_badge()
+        assert ui.save_button.instate(['disabled'])
 
         ui.toggle_mod_source('active:20000001')
         ui.update()
+        assert ui.save_button.instate(['!disabled']), 'Switching to the Steam copy changes the saved package ID'
         assert app.load_mod_source_choices() == {'test.harmony': 'steam'}
         assert result.item_paths['20000001'] == workshop / '20000001'
         assert ui.tree.item('active:20000001', 'source') == 'steam'

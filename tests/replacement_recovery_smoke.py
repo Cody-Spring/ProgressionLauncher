@@ -1,4 +1,4 @@
-"""Resolve retired uploads and recover from unknown unavailable items explicitly."""
+"""Keep Workshop IDs as listed and recover from unavailable items explicitly."""
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
@@ -22,55 +22,45 @@ with tempfile.TemporaryDirectory() as temp:
         about.parent.mkdir(parents=True)
         about.write_text(f'<ModMetaData><name>{title}</name><packageId>{package}</packageId><supportedVersions><li>1.6</li></supportedVersions></ModMetaData>')
         return about
-    required = {}
-    for old, (title, new, new_title, package) in app.WORKSHOP_REPLACEMENTS.items():
-        required[old] = app.WorkshopItem('Content', old, '')
-        if old != '3628433732':
-            required[new] = app.WorkshopItem('Content', new, new_title)
-            mod(new, package, new_title)
+    original_id, reupload_id = '3628433732', '3667792009'
+    required = {original_id: app.WorkshopItem('Content', original_id, 'Mighty-Liver Tweak')}
     def scan(snapshot=None, **kwargs):
         return app.scan_with_required(required if snapshot is None else snapshot, workshop, local, config, lambda _: None, **kwargs)
-    original = dict(required)
+
+    # None of the formerly remapped uploads should change the collection or download order.
+    ids = ['3226502149', '3798550797', '3798550391', '3798549519', '3626568306', '3626568203', original_id]
+    snapshot = {i: app.WorkshopItem('Core', i) for i in ids}
+    result = scan(snapshot)
+    assert result.required_order == ids and app.download_target_ids(result) == ids
+
     result = scan()
-    assert required == original
-    assert set(result.replaced_items) == set(app.WORKSHOP_REPLACEMENTS)
-    assert app.download_target_ids(result) == ['3667792009'], 'Only the author re-upload needs downloading'
-    app.save_disabled_ids(set(app.WORKSHOP_REPLACEMENTS))
-    assert set(scan().replaced_items) == set(app.WORKSHOP_REPLACEMENTS), 'Disabling a retired ID must not hide its curated replacement'
-    assert app.download_target_ids(scan()) == ['3667792009']
-    app.save_disabled_ids(set())
-    assert not set(result.required) & set(app.WORKSHOP_REPLACEMENTS)
-    config_before = config.read_bytes()
-    try: app.write_mods_config(result, lambda _: None)
-    except RuntimeError as error: assert 'missing or changed' in str(error)
-    else: raise AssertionError('Missing replacement must not be silently omitted')
-    assert config.read_bytes() == config_before
-    mod('3667792009', 'xubisca.mightylivertweak', 'Mighty-Liver Tweak')
+    assert list(result.required) == [original_id] and app.download_target_ids(result) == [original_id]
+    hidden = {original_id: app.WorkshopItem('Content', original_id, '', True)}
+    assert not scan(hidden).required and not app.download_target_ids(scan(hidden))
+    assert not scan({}).required
+    mod(reupload_id, 'xubisca.mightylivertweak', 'Mighty-Liver Tweak')
     result = scan()
-    assert not app.download_target_ids(result), 'Do not reject a 1.6-tagged replacement on 1.7'
-    app.write_mods_config(result, lambda _: None)
-    assert 'xubisca.mightylivertweak' in app.existing_active_mods(config)
-    app.save_disabled_ids({'3667792009'})
-    result = scan()
+    assert result.extra_ids == [reupload_id] and result.missing_ids == [original_id]
     app.write_mods_config(result, lambda _: None)
     assert 'xubisca.mightylivertweak' not in app.existing_active_mods(config)
-    app.save_disabled_ids(set())
-    result = scan(excluded_dlcs={'ludeon.rimworld.biotech'})
-    assert '3667792009' in result.dlc_exclusions
+    listed = {reupload_id: app.WorkshopItem('Content', reupload_id, 'Mighty-Liver Tweak')}
+    result = scan(listed)
+    assert result.ready_ids == [reupload_id]
     app.write_mods_config(result, lambda _: None)
-    app.save_always_enabled_ids({'3226502149'})
-    assert '3226502149' in scan().missing_ids, 'Explicit legacy pins stay visible for review'
+    assert 'xubisca.mightylivertweak' in app.existing_active_mods(config)
+    assert reupload_id in scan(listed, excluded_dlcs={'ludeon.rimworld.biotech'}).dlc_exclusions
+    app.save_always_enabled_ids({original_id})
+    assert scan(hidden).missing_ids == [original_id], 'A pin keeps its original Workshop ID'
     app.save_always_enabled_ids(set())
-    # A future upload with the same remembered package needs no registry change.
+
+    # Remembering matching package IDs must not collapse two different Workshop entries.
     old = mod('88888888', 'test.future', 'Remembered upload')
-    mod('88888889', 'test.future', 'Curated new upload')
-    future = {'88888888': app.WorkshopItem('Core', '88888888', ''), '88888889': app.WorkshopItem('Core', '88888889', 'Curated new upload')}
+    mod('88888889', 'test.future', 'Other upload')
+    future = {i: app.WorkshopItem('Core', i, '') for i in ('88888888', '88888889')}
     scan(future)
     old.unlink()
-    assert scan(future).replaced_items == {'88888888': '88888889'}
-    other = mod('88888890', 'test.unrelated', 'Curated new upload')
-    different = {'88888888': future['88888888'], '88888890': app.WorkshopItem('Core', '88888890', 'Curated new upload')}
-    assert '88888888' in scan(different).required and not scan(different).replaced_items, 'Matching titles cannot establish identity'
+    result = scan(future)
+    assert result.required == future and result.missing_ids == ['88888888']
     unknown = '9999999999'
     unknown_snapshot = {unknown: app.WorkshopItem('Core', unknown, '')}
     missing = scan(unknown_snapshot)
@@ -107,6 +97,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert approved.reviews == [[unknown]] and downloads.call_count == 2, 'Never retry an explicitly skipped item'
     class PlayHarness(Harness):
         play_now = app.ProgressorApp.play_now
+        def play_executable(self): return None  # Steam launch
         def __init__(self, approve):
             super().__init__(approve)
             self.auto_update_on_launch = SimpleNamespace(get=lambda: False)
@@ -130,4 +121,4 @@ with tempfile.TemporaryDirectory() as temp:
             launch.assert_called_once_with(app.STEAM_RUN_RIMWORLD)
             assert app.load_disabled_ids() == {unknown}
         errors.assert_not_called()
-print('Seven known replacements, re-upload downloads, 1.6/1.7 acceptance, exclusions/pins, automatic package matches, config guards and explicit skip/cancel passed')
+print('Workshop membership, extra mods, pins and explicit skip/cancel passed')

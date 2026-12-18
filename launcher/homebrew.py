@@ -96,6 +96,18 @@ def parse_collection_id(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def checked_homebrew_collection(pack: HomebrewPack, progress) -> tuple[str, dict[str, WorkshopItem]]:
+    title, items = fetch_homebrew_collection(pack.collection_id, pack.items)
+
+    def refetch():
+        nonlocal title
+        title, confirmed = fetch_homebrew_collection(pack.collection_id, pack.items)
+        return confirmed
+
+    items = confirm_collection_changes(pack.items, items, refetch, progress)
+    return title, items
+
+
 def fetch_homebrew_collection(collection_id: str, cached: dict[str, WorkshopItem] | None = None) -> tuple[str, dict[str, WorkshopItem]]:
     """(title, items) of a RimWorld Workshop collection. Collections inside it are followed one level deep."""
     response = post_steam_api(COLLECTION_DETAILS_URL, {"collectioncount": "1", "publishedfileids[0]": collection_id})
@@ -117,6 +129,9 @@ def fetch_homebrew_collection(collection_id: str, cached: dict[str, WorkshopItem
         for index, sub_id in enumerate(sub_collections):
             params[f"publishedfileids[{index}]"] = sub_id
         nested = post_steam_api(COLLECTION_DETAILS_URL, params).get("response", {}).get("collectiondetails", [])
+        received = {str(entry.get("publishedfileid")) for entry in nested if int(entry.get("result", 0)) == 1}
+        if received != set(sub_collections):
+            raise RuntimeError("Steam did not return all nested Workshop collections.")
         for entry in nested:
             for child in entry.get("children", []) or []:
                 child_id = str(child.get("publishedfileid", "")).strip()
@@ -282,18 +297,18 @@ def pack_changes(
     old: dict[str, WorkshopItem],
     new: dict[str, WorkshopItem],
 ) -> tuple[list[WorkshopItem], list[WorkshopItem]]:
-    """Return (added, removed) pack entries. Entries Steam reports as deleted count as not in the pack."""
+    """Compare membership by ID. Unavailable entries cannot trigger actions or change membership."""
     old_live = {item_id: item for item_id, item in old.items() if not item.deleted}
     new_live = {item_id: item for item_id, item in new.items() if not item.deleted}
 
     def sort_key(item: WorkshopItem) -> tuple[str, str]:
         return ((item.title or "").casefold() or "~", item.item_id)
 
-    added = sorted((item for item_id, item in new_live.items() if item_id not in old_live), key=sort_key)
-    removed = sorted((item for item_id, item in old_live.items() if item_id not in new_live), key=sort_key)
+    added = sorted((item for item_id, item in new_live.items() if item_id not in old), key=sort_key)
+    removed = sorted((item for item_id, item in old_live.items() if item_id not in new), key=sort_key)
     return added, removed
 
 
 # Imported last: these modules import this one too.
 from .models import ScanResult, WorkshopItem
-from .workshop_api import post_steam_api
+from .workshop_api import confirm_collection_changes, post_steam_api

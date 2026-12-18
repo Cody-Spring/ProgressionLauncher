@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import tkinter as tk
 import webbrowser
 from dataclasses import dataclass
@@ -129,7 +130,7 @@ class SavePickerDialog(tk.Toplevel):
 
         ttk.Label(body, text="Pick a save", style="Title.TLabel").grid(row=0, column=0, sticky="w")
         where = f"{plural(len(saves), 'save')} in {folder}" if saves else f"No saves found in {folder}."
-        self.where_label = ttk.Label(body, text="Loading saves..." if self.load_future else where, style="Muted.TLabel", wraplength=620, justify="left")
+        self.where_label = ttk.Label(body, text="Loading saves..." if self.load_future else where, style="Muted.TLabel", wraplength=380, justify="left")
         self.where_label.grid(
             row=1, column=0, sticky="nw", pady=(2, 10))
         bar = ttk.Frame(body)
@@ -168,7 +169,7 @@ class SavePickerDialog(tk.Toplevel):
         readable = [row for row in self.rows if row["entry"].mods is not None]
         self.select(readable[0] if readable else None)
         place_over(self, app)
-        (self.search_entry if saves else browse).focus_set()
+        (self.search_entry if saves or self.load_future else browse).focus_set()
         try:
             self.grab_set()
         except tk.TclError:
@@ -193,15 +194,27 @@ class SavePickerDialog(tk.Toplevel):
         self.add_loaded_rows(0, differences, game_version)
 
     def add_loaded_rows(self, start: int, differences, game_version: str) -> None:
-        end = min(start + 20, len(self.entries))
-        for entry in self.entries[start:end]:
+        # Bound each slice by elapsed time as well as row count. Adding a
+        # batch should not re-grid older rows or reset the user's scroll.
+        deadline = time.perf_counter() + 0.008
+        query = self.search.get().strip().casefold()
+        end = start
+        first_readable = None
+        for entry in self.entries[start:start + 20]:
             self.add_row(entry, differences, game_version)
-        position = self.panel.canvas.yview()[0]
-        self.apply_search()
-        self.panel.canvas.yview_moveto(position)
-        if self.selected is None:
-            readable = next((row for row in self.rows if row["visible"] and row["entry"].mods is not None), None)
-            self.select(readable)
+            end += 1
+            row = self.rows[-1]
+            if query and query not in entry.path.stem.casefold():
+                row["visible"] = False
+                row["frame"].grid_remove()
+            else:
+                self.empty.grid_remove()
+                if first_readable is None and entry.mods is not None:
+                    first_readable = row
+            if time.perf_counter() >= deadline:
+                break
+        if self.selected is None and first_readable is not None:
+            self.select(first_readable)
         if end < len(self.entries):
             self.after(1, lambda: self.add_loaded_rows(end, differences, game_version))
         else:
@@ -277,21 +290,23 @@ class SavePickerDialog(tk.Toplevel):
         return "break"
 
     def apply_search(self) -> None:
-        text = self.search.get().strip().lower()
+        text = self.search.get().strip().casefold()
         shown = 0
         for row in self.rows:
-            row["visible"] = not text or text in row["entry"].path.stem.lower()
-            if row["visible"]:
-                row["frame"].grid()
-                shown += 1
-            else:
-                row["frame"].grid_remove()
+            visible = not text or text in row["entry"].path.stem.casefold()
+            if row["visible"] != visible:
+                row["visible"] = visible
+                if visible:
+                    row["frame"].grid()
+                else:
+                    row["frame"].grid_remove()
+            shown += visible
         if shown:
             self.empty.grid_remove()
         else:
             self.empty.grid(row=len(self.rows), column=0, sticky="w", padx=14, pady=14)
-        if self.selected is not None and not self.selected["visible"]:
-            self.select(next((row for row in self.rows if row["visible"]), None))
+        if self.selected is None or not self.selected["visible"]:
+            self.select(next((row for row in self.rows if row["visible"] and row["entry"].mods is not None), None))
         self.panel.canvas.yview_moveto(0)
 
     def choose(self) -> None:

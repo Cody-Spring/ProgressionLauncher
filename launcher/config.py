@@ -1,4 +1,4 @@
-"""Constants: app identity/version, Progression collections, replacements, DLC ids, URLs, app_data_dir(), header button texts."""
+"""Constants: app identity/version, Progression collections, DLC ids, URLs, app_data_dir(), header button texts."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_ID = "294100"
 APP_NAME = "Progression Launcher"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 # Check Progression's collections in the background when the launcher opens.
 AUTO_PACK_CHECK = True
 # Rescan the lists when a mod folder appears in or disappears from the Workshop or Mods folder.
@@ -19,24 +19,6 @@ COLLECTIONS = {
     "Core": "3521297585",
     "Content": "3521319712",
     "Cosmetics": "3637541646",
-}
-
-# Author-confirmed merger: https://steamcommunity.com/sharedfiles/filedetails/?id=2260097569
-# Keep replacements explicit; a missing Workshop item alone never authorizes skipping it.
-MERGED_WORKSHOP_ITEMS = {
-    "2545774148": ("ReGrowth 2: Aspen", "2260097569", "regrowth.botr.core"),
-}
-
-# Retired uploads whose corresponding editions are already curated into the pack,
-# plus the author's Mighty-Liver re-upload. No title-based guesses or version gate.
-WORKSHOP_REPLACEMENTS = {
-    "3226502149": ("[KV] Call Trade Ships [1.6 Patched]", "3513064727", "PATCHED 1.7 Call Trade Ships", "wecardo.calltradeships"),
-    "3798550797": ("StarFix - Continued", "3778487830", "StarFix", "guppyfacesarecute.starfix"),
-    "3798550391": ("Better Vomit - Continued", "3309016770", "Better Vomit", "guppyfacesarecute.bettervomit"),
-    "3798549519": ("Skunks - Continued", "3775906812", "Skunks", "guppyfacesarecute.skunks"),
-    "3626568306": ("[Temp] AFU Men's hairstyles", "2072106893", "AFU Men's hairstyles", "jintuzilamian.hairstyle.afumenshairstyles"),
-    "3626568203": ("[Temp] AFU Women's hairstyles", "2020779666", "AFU Women's hairstyles", "jintuzilamian.hairstyle.afuwomenshairstyles"),
-    "3628433732": ("Mighty-Liver Tweak for Det's Xenotypes - Stoneborn", "3667792009", "Mighty-Liver Tweak for Det's Xenotypes - Stoneborn", "xubisca.mightylivertweak"),
 }
 
 DLC_PACKAGES = {

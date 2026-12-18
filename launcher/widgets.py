@@ -387,6 +387,27 @@ class ProgressButton(tk.Canvas):
         self.itemconfigure(self.bar_item, state="normal", fill=color)
 
 
+def on_ui(app, callback):
+    """Take a coherent snapshot of Tk state from a worker, or run directly on Tk."""
+    if threading.current_thread() is threading.main_thread():
+        return callback()
+    result = concurrent.futures.Future()
+
+    def run():
+        try:
+            result.set_result(callback())
+        except Exception as exc:
+            result.set_exception(exc)
+
+    if not app.app_closing:
+        app.after(0, run)
+    while not app.app_closing:
+        if concurrent.futures.wait([result], timeout=0.2).done:
+            return result.result()
+    from .steamcmd import SetupCancelled
+    raise SetupCancelled("Launcher is closing.")
+
+
 def background_read(fn, *args):
     """Run one blocking read without crossing Tk threads or holding up shutdown."""
     result = concurrent.futures.Future()

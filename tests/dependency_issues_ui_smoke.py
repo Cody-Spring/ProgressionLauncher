@@ -45,12 +45,6 @@ with tempfile.TemporaryDirectory() as directory:
         assert ui.tree.item('active:107', 'dependency_issues'), 'Active extras always warn'
         assert not ui.inactive_tree.item('inactive:108', 'dependency_issues')
         assert not ui.list_chips['inactive']['dependency'].winfo_manager()
-        result.required['999'] = app.WorkshopItem('Core', '999', 'Retired pack entry')
-        result.replaced_items['999'] = '107'
-        ui.render_result(result)
-        assert not ui.tree.item('active:107', 'dependency_issues'), 'An active replacement counts as a pack mod'
-        del result.required['999']
-        del result.replaced_items['999']
         # Exactly 100 unloaded pack mods still suppress warnings; 101 shows them.
         added = {str(2000 + number): app.WorkshopItem('Core', str(2000 + number), 'Not installed') for number in range(101)}
         result.required.update(dict(list(added.items())[:100]))

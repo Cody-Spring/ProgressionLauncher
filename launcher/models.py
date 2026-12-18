@@ -33,13 +33,9 @@ class ScanResult:
     workshop_path: Path
     local_mods_path: Path
     mods_config_path: Path
-    merged_items: dict[str, str] = field(default_factory=dict)
     excluded_dlcs: set[str] = field(default_factory=set)
     dlc_exclusions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     dlc_excluded_items: dict[str, WorkshopItem] = field(default_factory=dict)
-    replaced_items: dict[str, str] = field(default_factory=dict)
-    replacement_titles: dict[str, str] = field(default_factory=dict)
-    replacement_packages: dict[str, str] = field(default_factory=dict)
     # Mods installed both from the Workshop and in the local Mods folder:
     # item ID -> (Workshop copy, local copy). mod_sources records the copy in use.
     dual_source_paths: dict[str, tuple[Path, Path]] = field(default_factory=dict)
@@ -62,6 +58,8 @@ class ScanResult:
     broken_subscription_ids: set[str] = field(default_factory=set)
     broken_titles: dict[str, str] = field(default_factory=dict)
     preview_metadata: dict[Path, ModMetadata | None] = field(default_factory=dict, repr=False)
+    # Original composed pack, before DLC/cosmetic filtering, for local Save validation.
+    scan_items: dict[str, WorkshopItem] = field(default_factory=dict, repr=False)
     game_version: str = ""
     folder_snapshot: frozenset | None = None
     workshop_folder_ids: set[str] | None = None
@@ -77,11 +75,16 @@ class ScanResult:
 
     def display_mod_name(self, item_id: str) -> str:
         item = self.required.get(item_id) or getattr(self, 'dlc_excluded_items', {}).get(item_id)
+        title = item.title.strip() if item else ''
+        if title and title != item_id and not title.startswith('local.'):
+            return title
         metadata = self.metadata_for_display(item_id) if item_id in getattr(self, 'item_paths', {}) else None
-        name = (item.title if item else '') or (metadata.name if metadata else '')
-        name = name or getattr(self, 'remembered_mod_names', {}).get(item_id, '')
-        if name and name != item_id and not name.startswith('local.'):
-            return name
+        for name in (metadata.name if metadata else '', getattr(self, 'remembered_mod_names', {}).get(item_id, '')):
+            if name and name != item_id and not name.startswith('local.'):
+                return name
+        package_id = self.installed_package_ids.get(item_id)
+        if package_id:
+            return package_id
         if item_id.isdigit():
             return f'Workshop mod {item_id}'
         unknown = sorted(i for i in self.always_enabled_ids if not i.isdigit()
@@ -102,6 +105,8 @@ class ModMetadata:
     load_after: tuple[str, ...]
     load_before: tuple[str, ...]
     dependencies_by_version: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    signature: tuple[int, ...] = field(default=(), compare=False, repr=False)
+    details: dict[str, object] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

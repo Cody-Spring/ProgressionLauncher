@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
@@ -31,8 +32,10 @@ from .steam_downloads import (
     fetch_workshop_sizes,
     resubscribe_steam_mods,
 )
-from .steamcmd import download_target_ids
-from .dialogs import RemoveConfirmDialog, SteamJob
+from .fast_subscribe import fast_subscribe_mods, pending_import, resume_import
+from .steamcmd import SetupCancelled, download_target_ids
+from .widgets import on_ui
+from .dialogs import RemoveConfirmDialog, SteamJob, SubscriptionDialog
 
 
 class SteamActionsMixin:
@@ -53,8 +56,6 @@ class SteamActionsMixin:
         result = self.current_result
         selection = [iid for iid in tree.selection() if tree.item(iid, "category") != "game"]
         ids = {self.row_item_ids[iid] for iid in selection if iid in self.row_item_ids}
-        if result:
-            ids = {result.replaced_items.get(item_id, item_id) for item_id in ids}
         plural = len(ids) > 1
         groups: list[list[tuple[str, object]]] = []
 
@@ -74,7 +75,7 @@ class SteamActionsMixin:
             except OSError:
                 choices = {key: set() for key in ("pinned", "disabled", "active", "inactive")}
             pack = ids & set(result.required)
-            extras = ids - pack - set(result.dlc_exclusions) - set(result.replaced_items)
+            extras = ids - pack - set(result.dlc_exclusions)
             if pack - choices["disabled"]:
                 choices_group.append(("Disable", self.disable_selected))
             if pack & choices["disabled"]:
@@ -140,8 +141,6 @@ class SteamActionsMixin:
         ids = {}
         for row_id in tree.selection():
             item_id = self.row_item_ids.get(row_id)
-            if item_id and self.current_result:
-                item_id = self.current_result.replaced_items.get(item_id, item_id)
             if item_id and item_id.isdigit():
                 ids[item_id] = None
         return list(ids)
@@ -256,7 +255,7 @@ class SteamActionsMixin:
     def remove_mods_now(self, targets: list[str], subscribed: set[str]) -> None:
         """From the Steam queue: unsubscribe, then delete each mod's folders. Steam handles every
         unsubscribed mod at once, so they all share one wait for Steam to remove its files."""
-        game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
+        game_root = rimworld_game_root_from_mods_path(Path(on_ui(self, self.local_mods_path.get)))
         subscribed_ids = [item_id for item_id in targets if item_id in subscribed]
         failed: dict[str, str] = {}
         account = ""
@@ -314,12 +313,131 @@ class SteamActionsMixin:
         if action == "subscribe":
             self.queue_steam_job("subscribe", item_ids)
 
+    def subscription_prompt(self, count, parent, *, restart=False):
+        """Workers wait for an explicit decision on Tk's thread, including at restart time."""
+        done = threading.Event()
+        answer = []
+
+        def ask():
+            try:
+                if self.app_closing or self.close_after_downloads or not parent.winfo_exists():
+                    return
+                if restart:
+                    answer.append(messagebox.askokcancel(
+                        "Restart Steam now?",
+                        f"{count} mod(s) are ready. Save your work and close all Steam games. "
+                        "Other downloads will pause and you may need to sign in again.\n\n"
+                        "The launcher will close Steam, back up its Workshop records, import the files, "
+                        "then reopen Steam and subscribe. Cancel keeps the SteamCMD downloads for a retry.",
+                        parent=parent, icon="warning"))
+                else:
+                    dialog = SubscriptionDialog(parent, count)
+                    parent.wait_window(dialog)
+                    answer.append(dialog.result)
+            finally:
+                try:
+                    if parent != self and parent.winfo_exists():
+                        parent.grab_set()
+                finally:
+                    done.set()
+
+        self.after(0, ask)
+        while not done.wait(0.25):
+            if self.app_closing:
+                return None
+        return answer[0] if answer else None
+
+    def subscribe_batch(self, game, ids, *, result=None, parent=None):
+        if not on_ui(self, self.fast_subscribe.get):
+            return steam_ugc_request(game, "subscribe", ids)
+        parent = parent or self
+        choice = self.subscription_prompt(len(ids), parent)
+        if choice == "normal":
+            return steam_ugc_request(game, "subscribe", ids)
+        if choice != "fast":
+            raise SetupCancelled("Subscription cancelled.")
+        if self.importing_workshop or self.steamcmd_stop is not None:
+            raise RuntimeError("Wait for the current Steam operation to finish.")
+        result = result or self.current_result
+        if result is None:
+            raise RuntimeError("Refresh the mod list before a fast subscription.")
+        workshop = Path(on_ui(self, self.workshop_path.get))
+        if result.workshop_path.resolve() != workshop.resolve():
+            raise RuntimeError("Workshop path changed. Refresh the mod list before a fast subscription.")
+
+        def confirm():
+            if self.close_after_downloads or self.app_closing:
+                return False
+            if not self.subscription_prompt(len(ids), parent, restart=True):
+                return False
+            if self.app_closing or self.close_after_downloads:
+                return False
+            self.importing_workshop = True
+            return True
+
+        def progress(message):
+            self.progress(message)
+            if message.startswith(("Checking downloaded", "Prepared ", "Closing Steam", "Reopening Steam", "Subscribing to the imported")):
+                self.after(0, lambda: self.busy_message.set(message))
+
+        def count(completed, total):
+            if parent is self:
+                self.update_busy_download_progress(completed, total)
+            else:
+                def show():
+                    if parent.winfo_exists():
+                        parent.update_bulk_buttons()
+                        parent.summary.configure(text=f"Fast downloads · {completed:,} of {total:,} complete")
+                self.after(0, show)
+
+        try:
+            return fast_subscribe_mods(game, workshop, result, ids, progress,
+                                       count, self.stoppable_downloads,
+                                       confirm, on_ui(self, self.steamcmd_worker_setting))
+        finally:
+            self.importing_workshop = False
+            self.after(0, self.update_import_recovery)
+
+    def update_import_recovery(self):
+        if pending_import().is_file():
+            self.finish_import_button.grid()
+        else:
+            self.finish_import_button.grid_remove()
+
+    def recover_workshop_import(self):
+        if self._busy or self.importing_workshop:
+            messagebox.showinfo("Finish import", "Wait for the current operation to finish.", parent=self.settings_window)
+            return
+        if not messagebox.askokcancel("Finish interrupted import",
+                                     "Sign in to the original Steam account first. Steam will subscribe to any "
+                                     "remaining mods in the interrupted batch and may download files again.",
+                                     parent=self.settings_window):
+            return
+        game = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
+        workshop = Path(self.workshop_path.get())
+
+        def worker():
+            try:
+                resume_import(game, workshop, self.progress)
+            except Exception as exc:
+                self.after(0, lambda error=str(exc): messagebox.showwarning("Finish import", error, parent=self))
+            else:
+                self.after(0, lambda: messagebox.showinfo("Finish import", "Steam confirmed all subscriptions.", parent=self))
+            finally:
+                self.importing_workshop = False
+                self.after(0, self.update_import_recovery)
+
+        self.importing_workshop = True
+        self.hide_settings()
+        self.run_busy_worker("Checking unfinished Steam subscriptions…", worker)
+
     def subscribe_mods_now(self, item_ids: list[str]) -> None:
         """From the Steam queue: subscribe, re-subscribing mods Steam left empty."""
-        game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
-        broken = [item_id for item_id in item_ids if item_id in self.broken_subscription_ids()]
-        plain = [item_id for item_id in item_ids if item_id not in broken]
-        workshop = Path(self.workshop_path.get().strip() or ".")
+        game_root = rimworld_game_root_from_mods_path(Path(on_ui(self, self.local_mods_path.get)))
+        broken_ids = self.broken_subscription_ids()
+        broken = [item_id for item_id in item_ids if item_id in broken_ids]
+        plain = [item_id for item_id in item_ids if item_id not in broken_ids]
+        workshop = Path(on_ui(self, self.workshop_path.get).strip() or ".")
         done: list[str] = []
         failures: dict[str, str] = {}
         account = ""
@@ -330,7 +448,7 @@ class SteamActionsMixin:
                 done += fixed
                 failures.update(broken_failures)
             if plain:
-                report = steam_ugc_request(game_root, "subscribe", plain)
+                report = self.subscribe_batch(game_root, plain)
                 results = report.get("results", {})
                 account = f" as {report['user']}" if report.get("user") else account
                 for item_id in plain:
@@ -340,18 +458,18 @@ class SteamActionsMixin:
                         self.progress(f"Subscribed to {self.mod_change_name(item_id)} ({item_id}) on Steam{account}.")
                     else:
                         failures[item_id] = "Steam could not subscribe: " + steam_result_explanation(entry)
+        except SetupCancelled as exc:
+            self.progress(str(exc))
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             self.progress(f"Steam subscribe failed: {exc}")
-            for item_id in item_ids:
-                if item_id not in done:
-                    failures.setdefault(item_id, f"Steam subscribe failed: {user_error_message(exc)}")
+            self.steam_failures.append(f"Steam subscribe failed: {user_error_message(exc)}")
         for item_id, reason in failures.items():
             self.progress(f"{self.mod_change_name(item_id)} ({item_id}): {reason}.")
             self.steam_failures.append(f"{self.mod_change_name(item_id)}: {reason}.")
         if tracker is not None:
             tracker.drop([item_id for item_id in item_ids if item_id not in done])
         if done:
-            self.progress("Steam is downloading the subscribed mods. The lists update when they arrive.")
+            self.progress("Steam accepted the subscriptions. The lists update when the files arrive.")
             self.steam_subscribed_done.extend(done)
             if tracker is not None:
                 tracker.set_sizes(fetch_workshop_sizes(done))
@@ -363,7 +481,7 @@ class SteamActionsMixin:
     def follow_steam_downloads(self, item_ids: list[str]) -> SteamDownloadTracker | None:
         """Worker: start (or extend) following Steam's download of these mods, so the Steam runner
         keeps spinning until they arrive. None when this Steam's files can't be found."""
-        workshop_text = self.workshop_path.get().strip()
+        workshop_text = on_ui(self, self.workshop_path.get).strip()
         if not self.TRACK_STEAM_DOWNLOADS or not workshop_text:
             return None
         with self.steam_lock:
@@ -387,47 +505,53 @@ class SteamActionsMixin:
             self.progress(f"Couldn't follow Steam's download ({exc}). The lists refresh when the mods arrive.")
             tracker.drop(tracker.waiting_ids())
             changed = True
-        for item_id in tracker.take_undone():
-            self.download_reported.discard(item_id)  # It can still arrive or fail after the next subscribe.
-            if tracker.items[item_id].state == "undone":
-                wait = tracker.seconds_to_retry(item_id)
-                self.progress(f"Steam undid the subscription to {self.mod_change_name(item_id)} ({item_id})"
-                              + (" right after it was made, because its servers hadn't caught up yet."
-                                 if not tracker.items[item_id].resubscribes else " again.")
-                              + f" Subscribing again in {wait} seconds.")
-        due = tracker.due_resubscribes()
-        if due:
-            self.subscribe_again(tracker, due)
+        checks = tracker.due_subscription_checks()
+        if checks:
+            self.check_steam_subscriptions(tracker, checks)
             changed = True
         done, failed = tracker.results()
+        messages = []
         for item_id in done:
             if item_id not in self.download_reported:
                 self.download_reported.add(item_id)
-                self.progress(f"Steam finished downloading {self.mod_change_name(item_id)} ({item_id}).")
+                messages.append(f"Steam finished downloading {self.mod_change_name(item_id)} ({item_id}).")
         for item_id, reason in failed.items():
             if item_id not in self.download_reported:
                 self.download_reported.add(item_id)
-                self.progress(f"{self.mod_change_name(item_id)} ({item_id}): {reason}.")
+                messages.append(f"{self.mod_change_name(item_id)} ({item_id}): {reason}.")
                 self.steam_failures.append(f"{self.mod_change_name(item_id)}: {reason}.")
+        self.progress_batch(messages)
         marks, summary = tracker.marks(), tracker.summary()
         self.after(0, lambda: self.show_download_status(marks, summary, changed))
 
-    def subscribe_again(self, tracker: SteamDownloadTracker, item_ids: list[str]) -> None:
-        """Worker: subscribe once more to mods Steam dropped right after the first subscribe, and ask Steam
-        to download them now (it often puts off downloads for a few minutes after dropping one)."""
-        game_root = rimworld_game_root_from_mods_path(Path(self.local_mods_path.get()))
+    def check_steam_subscriptions(self, tracker: SteamDownloadTracker, item_ids: list[str]) -> None:
+        """A cleanup message alone is not enough to repeat a subscription."""
+        game_root = rimworld_game_root_from_mods_path(Path(on_ui(self, self.local_mods_path.get)))
+        self.after(0, lambda: self.busy_message.set("Checking subscriptions with Steam…"))
         try:
-            results = steam_ugc_request(game_root, "redownload", item_ids).get("results", {})
+            states = steam_ugc_request(game_root, "state", item_ids, timeout=15).get("results", {})
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-            tracker.fail(item_ids, f"Steam undid the subscription, and subscribing again failed ({exc})")
+            self.progress(f"Could not verify Steam subscriptions ({exc}). Still watching for downloads.")
+            states = {}
+        # The helper can take a few seconds. Files or a newer log event may have arrived.
+        tracker.poll()
+        retry = tracker.subscriptions_to_retry(item_ids, states)
+        if not retry:
             return
-        for item_id in item_ids:
+        message = f"Retrying {len(retry)} Steam subscription{'s' if len(retry) != 1 else ''}…"
+        self.after(0, lambda: self.busy_message.set(message))
+        self.progress(f"Steam reports no subscription for {', '.join(retry)}. {message}")
+        try:
+            results = steam_ugc_request(game_root, "redownload", retry).get("results", {})
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            tracker.fail(retry, f"Steam subscription retry failed ({exc})")
+            return
+        for item_id in retry:
             entry = results.get(item_id, {})
             if entry.get("result") == STEAM_RESULT_OK:
-                self.progress(f"Subscribed to {self.mod_change_name(item_id)} ({item_id}) on Steam again and asked Steam to download it now.")
+                self.progress(f"Steam accepted the subscription retry for {self.mod_change_name(item_id)} ({item_id}).")
             else:
-                tracker.fail([item_id], "Steam undid the subscription, and subscribing again failed: "
-                             + steam_result_explanation(entry))
+                tracker.fail([item_id], "Steam subscription retry failed: " + steam_result_explanation(entry))
 
     def show_download_status(self, marks: dict[str, str], summary: str, changed: bool) -> None:
         previous, self.download_marks = self.download_marks, marks
@@ -438,12 +562,33 @@ class SteamActionsMixin:
         if getattr(self, "_busy", False) and self.steam_runner_active:
             self.busy_message.set(self.steam_busy_text())
         if previous != marks:
-            # Only the percentages moved: update those rows in place instead of rebuilding the lists.
-            for item_id, status_text in marks.items():
-                if previous[item_id] != status_text:
-                    for display in getattr(self, "marked_displays", {}).get(item_id, ()):
-                        dependency_text = display.get("dependency_text", "")
-                        display["status_text"] = status_text + ("\n" + dependency_text if dependency_text else "")
+            self.update_queue_marks()
+
+    @staticmethod
+    def set_queue_status(display, message):
+        dependency = display["dependency_text"]
+        display["status"] = "waiting"
+        display["status_text"] = message + ("\n" + dependency if dependency else "")
+
+    def update_queue_marks(self):
+        """Change only the affected statuses. Search and dependency data stay valid."""
+        previous = getattr(self, "queue_marks", {})
+        marks = self.queue_marks = self.steam_queue_marks()
+        changed = set()
+        for item in previous.keys() | marks.keys():
+            if previous.get(item) == marks.get(item):
+                continue
+            for display, symbol, text in self.item_displays.get(item, ()):
+                if item in marks:
+                    self.set_queue_status(display, marks[item])
+                else:
+                    display["status"], display["status_text"] = symbol, text
+                changed.add(item)
+        if changed:
+            if previous.keys() != marks.keys():
+                self.apply_mod_filters(refresh_details=bool(self.selected_item_ids() & changed))
+            elif self.selected_item_ids() & changed:
+                self.mod_selection_changed(self.selected_tree)
 
     # --- Steam queue ----------------------------------------------------------------------
     STEAM_ACTION_LABELS = {"Subscribe on Steam", "Re-subscribe on Steam", "Unsubscribe and Delete", "Delete",
@@ -477,6 +622,7 @@ class SteamActionsMixin:
             self.sweep_skip.update(ids)
             for item_id in ids:
                 self.pending_removals.pop(item_id, None)
+        id_set = set(ids)
         with self.steam_lock:
             if kind == "download":
                 if any(job.kind == "download" for job in self.steam_queue):
@@ -484,12 +630,12 @@ class SteamActionsMixin:
             else:
                 for job in self.steam_queue:
                     if job.kind != "download":
-                        job.item_ids = [item_id for item_id in job.item_ids if item_id not in ids]
+                        job.item_ids = [item_id for item_id in job.item_ids if item_id not in id_set]
                         job.subscribed.difference_update(ids)
                 self.steam_queue = [job for job in self.steam_queue if job.item_ids]
             same = next((job for job in self.steam_queue if job.kind == kind), None)
             if same is not None and kind != "download":
-                same.item_ids += [item_id for item_id in ids if item_id not in same.item_ids]
+                same.item_ids.extend(ids)  # Already removed from every queued job above.
                 same.subscribed.update(subscribed)
                 job = same
             else:
@@ -541,8 +687,9 @@ class SteamActionsMixin:
         if getattr(self, "_busy", False) and self.steam_runner_active:
             self.busy_message.set(self.steam_busy_text())
         if self.current_rows:
-            self.index_mod_library()
-            self.apply_mod_filters(refresh_details=True)
+            self.update_missing_download_button()
+            self.update_queue_marks()
+            self.update_subscribe_button()
 
     def queued_selection(self) -> list[str]:
         with self.steam_lock:
@@ -728,7 +875,7 @@ class SteamActionsMixin:
                 self.after(3000, lambda: self.watch_subscription_changes(action, item_ids, started))
                 return
             if not settled and action == "subscribe":
-                self.progress("Steam is still downloading. Look for Progression updates refreshes the lists when it finishes.")
+                self.progress("Some Workshop files haven't arrived. Check Steam Downloads, then refresh the mod lists.")
             self.load_installed_on_startup()
             return
         self.after(3000, lambda: self.watch_subscription_changes(action, item_ids, started))

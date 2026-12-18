@@ -76,6 +76,7 @@ with tempfile.TemporaryDirectory() as temp:
         texts = texts_in(ui.advanced_frame)
         assert not {'Download Missing', 'Check Mod Updates', 'Optimize Textures', 'Frozen Profiles', 'Restore pack defaults', 'Selected mods:', 'Locations'} & set(texts), texts
         assert 'Steam Workshop Mods' in texts_in(ui.locations_tab) and 'Frozen Profiles' not in texts_in(ui.locations_tab), 'Paths live on File Locations'
+        assert 'RimWorld executable' in texts_in(ui.locations_tab)
         assert 'Auto Detect Paths' in texts_in(ui.locations_tab) and 'Link collection' in texts_in(ui.homebrew_tab)
         ui.show_settings(ui.locations_tab)
         assert ui.settings_tabs.select() == str(ui.locations_tab)

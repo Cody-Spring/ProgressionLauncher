@@ -19,14 +19,16 @@ from .mods_config import installed_expansions
 class DetailsMixin:
     def toggle_details(self) -> str:
         """The handle: your choice sticks, so a closed panel stays closed until you open it again."""
-        self.set_details_visible(not self.details_visible)
+        self.set_details_visible(not self.details_shown())
         self.details_panel.set("open" if self.details_visible else "closed")
         self.save_configured_paths()
         return "break"
 
     def set_details_visible(self, visible: bool) -> None:
-        if visible == self.details_visible:
+        if visible == self.details_visible and visible == self.details_shown():
             return
+        if visible:
+            self.panel_focus = "details"
         self.details_visible = visible
         if not visible:
             self.schedule_mod_preview(None)
@@ -36,7 +38,7 @@ class DetailsMixin:
 
     def mod_row_clicked(self, _event=None) -> None:
         """MOD DETAILS starts collapsed and opens the first time you click a mod, unless you closed it yourself."""
-        if not self.details_visible and self.details_panel.get() == "auto":
+        if not self.details_shown() and self.details_panel.get() == "auto":
             self.set_details_visible(True)
 
     def schedule_mod_preview(self, path: Path | None) -> None:
@@ -106,7 +108,6 @@ class DetailsMixin:
         item_id = self.row_item_ids.get(iid)
         if not result or not item_id:
             return
-        item_id = result.replaced_items.get(item_id, item_id)
         if item_id not in result.dual_source_paths:
             return
         if self._busy:
@@ -141,8 +142,7 @@ class DetailsMixin:
         self.workshop_button.configure(state="normal" if self.selected_workshop_item_id() else "disabled")
         self.update_subscribe_button()
         item_id = self.row_item_ids.get(selection[0]) if selection else None
-        provider_id = self.current_result.replaced_items.get(item_id, item_id) if self.current_result else item_id
-        path = self.current_result.item_paths.get(provider_id) if self.current_result and provider_id else None
+        path = self.current_result.item_paths.get(item_id) if self.current_result and item_id else None
         folder_exists = bool(path)  # A scan supplied this path. Opening the folder rechecks it.
         self.folder_button.configure(state="normal" if folder_exists else "disabled")
         self.subscribe_button.configure(style="PanelDanger.TButton" if self.subscribe_button.cget("text") == "Unsubscribe and Delete" else "PanelAccent.TButton")
@@ -169,7 +169,8 @@ class DetailsMixin:
         parts = [part for part in (status_text or row[0]).split(" · ") if part]
         source_label = {"steam": "Workshop", "local": "Local", "steam-missing": "Workshop"}.get(source or "", "Game" if not item_id else "")
         self.detail_pills = (symbol or "check", parts[0] if parts else row[0], source or ("game" if not item_id else ""), source_label)
-        about = read_about_details(path) if path else {}
+        metadata = result.metadata_for_display(item_id) if result and path else None
+        about = metadata.details if metadata and metadata.details is not None else (read_about_details(path) if path else {})
         byline = []
         if about.get("authors"):
             byline.append("by " + ", ".join(about["authors"][:3]) + (" and others" if len(about["authors"]) > 3 else ""))
@@ -189,25 +190,22 @@ class DetailsMixin:
             "Always Disabled": "Included in Progression, but you disabled it, so it will not load, even after Reset to Progression. Right-click > Enable to load it again.",
             "Disabled": "Installed, but not in Progression, so it will not load. Double-click it to add it, or right-click > Pin to always include.",
             "DLC excluded": "Skipped by your DLC choices, including dependent mods. Clear its Skip DLC option to include it.",
-            "Included in ReGrowth 2": "The standalone mod is already included in the installed ReGrowth 2 copy. No separate download is needed.",
-            "Replaced": "This retired Workshop upload is supplied by a corresponding edition in the live pack. Mod actions apply to that edition.",
         }
         explanation = explanations.get(row[0], "Official game content is kept in dependency order.")
-        if result and provider_id in result.broken_subscription_ids and provider_id not in result.installed_ids:
+        if result and item_id in result.broken_subscription_ids and item_id not in result.installed_ids:
             explanation = ("You're subscribed, but Steam's copy of this mod has no files. Steam still lists it as "
                            "installed, so it won't download it again by itself. Use Re-subscribe on Steam to fix it, "
                            "or Download Local Copy.")
         writer.paragraph(explanation)
-        if result and provider_id:
-            entry = result.required.get(provider_id) or result.dlc_excluded_items.get(provider_id)
+        if result and item_id:
+            entry = result.required.get(item_id) or result.dlc_excluded_items.get(item_id)
             if entry and entry.homebrew:
                 writer.note(f"From {result.homebrew_titles.get(entry.homebrew, 'your homebrew pack')}", "homebrew")
-            elif provider_id in result.homebrew_removed and provider_id not in result.required:
-                title = result.homebrew_titles.get(result.homebrew_removed[provider_id], "your homebrew pack")
+            elif item_id in result.homebrew_removed and item_id not in result.required:
+                title = result.homebrew_titles.get(result.homebrew_removed[item_id], "your homebrew pack")
                 writer.note(f"Taken out by {title} (Remove from Progression)", "homebrew")
         if result and item_id in result.dlc_exclusions:
             writer.note("Excluded DLC: " + ", ".join(DLC_PACKAGES[p] for p in result.dlc_exclusions[item_id]), "warn")
-        metadata = result.metadata_for_display(provider_id) if result and path else None
         if metadata:
             deps = dependencies_for_version(metadata, result.game_version or scan_game_version(result.local_mods_path, result.mods_config_path))
             if metadata.package_id in DLC_REQUIREMENT_CORRECTIONS:
@@ -222,8 +220,6 @@ class DetailsMixin:
             writer.heading("Info")
             if item_id:
                 writer.field("ID", item_id, copy=item_id)
-            if provider_id and provider_id != item_id:
-                writer.field("Replacement", provider_id, copy=provider_id)
             if metadata:
                 writer.field("Package", metadata.package_id, copy=metadata.package_id)
             if path:
@@ -275,6 +271,10 @@ class DetailsMixin:
     def draw_detail_pills(self) -> None:
         """Status pill ("✓ In Progression") and source pill ("Workshop"), drawn like the filter chips."""
         pills = getattr(self, "detail_pills", None)
+        layout = (pills, int(self.inspector.cget("width")))
+        if layout == getattr(self, "_pill_layout", None):
+            return
+        self._pill_layout = layout
         for canvas in (self.detail_status_pill, self.detail_source_pill):
             canvas.delete("all")
             canvas.pack_forget()
@@ -297,6 +297,8 @@ class DetailsMixin:
             glyph = source if source in ("steam", "local", "game") else "steam" if source == "steam-missing" else ""
             canvas = self.detail_source_pill
             source_width = (28 if glyph else 10) + font.measure(source_label) + 10
+            if source_width + width + 6 > room:
+                return
             canvas.configure(width=source_width)
             canvas.create_image(0, 0, anchor="nw", image=rim_shape_image(canvas, source_width, 22, Rim.BUTTON, Rim.BUTTON_DISABLED_EDGE, radius=4))
             if glyph:
@@ -329,24 +331,20 @@ class DetailsMixin:
         cached = getattr(self, "_detail_active_index", None)
         if cached is None or cached[0] is not self.load_order_rows or cached[1] is not result:
             active_ids = {row[3] for row in self.load_order_rows if row[3]}
-            active_providers = {new for old, new in result.replaced_items.items() if old in active_ids}
-            active_ids.update(active_providers)
             cached = self._detail_active_index = (self.load_order_rows, result, active_ids)
         active = item_id in cached[2]
         return name, "ok" if active else "inactive", item_id
 
     def jump_to_mod(self, item_id: str, name: str) -> None:
         """Select a mod in whichever list shows it, clearing filters or search that hide it."""
-        candidates = [item_id] + [old for old, new in (self.current_result.replaced_items.items() if self.current_result else ()) if new == item_id]
         for attempt in range(2):
             for tree, kind in zip(self.list_trees, ("active", "inactive", "missing")):
-                for candidate in candidates:
-                    iid = f"{kind}:{candidate}"
-                    if tree.exists(iid):
-                        tree.selection_set(iid)
-                        tree.see(iid)
-                        self.mod_selection_changed(tree)
-                        return
+                iid = f"{kind}:{item_id}"
+                if tree.exists(iid):
+                    tree.selection_set(iid)
+                    tree.see(iid)
+                    self.mod_selection_changed(tree)
+                    return
             if attempt == 0:
                 self.clear_mod_filters()
                 if self.mod_search.get():
@@ -367,7 +365,6 @@ class DetailsMixin:
         selection = self.selected_tree.selection() if self.selected_tree else ()
         if self.current_result and selection:
             item_id = self.row_item_ids.get(selection[0])
-            item_id = self.current_result.replaced_items.get(item_id, item_id)
             path = self.current_result.item_paths.get(item_id)
             if path and path.is_dir():
                 try:

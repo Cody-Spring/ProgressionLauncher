@@ -233,7 +233,13 @@ def commit_mod_choices(choices: dict[str, set[str]], event: dict) -> None:
 
 
 def append_activity_log(message: str) -> str:
-    line = f"{_dt.datetime.now().astimezone().isoformat(timespec='seconds')}  {message}\n"
+    return append_activity_lines([message])
+
+
+def append_activity_lines(messages: list[str]) -> str:
+    """Persist a batch in order with one rotation check and one open."""
+    stamp = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    line = "".join(f"{stamp}  {message}\n" for message in messages)
     with _ACTIVITY_LOCK:
         ACTIVITY_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         if ACTIVITY_LOG_PATH.exists() and ACTIVITY_LOG_PATH.stat().st_size > 2_000_000:
@@ -258,18 +264,23 @@ def load_settings() -> dict[str, object]:
         "local_mods_path",
         "mods_config_path",
         "steamcmd_path",
+        "rimworld_path",
     }:
         value = payload.get(key)
         if value:
             settings[key] = str(value)
     settings["exclude_cosmetics"] = payload.get("exclude_cosmetics") is True
+    settings["show_game_filter"] = payload.get("show_game_filter") is True
     settings["excluded_dlcs"] = sorted(normalize_excluded_dlcs(payload.get("excluded_dlcs", [])))
     settings["auto_update_on_launch"] = payload.get("auto_update_on_launch") is True
+    settings["fast_subscribe"] = payload.get("fast_subscribe") is True
     workers = payload.get("steamcmd_workers")
     settings["steamcmd_workers"] = (min(max(workers, 1), MAX_STEAMCMD_WORKERS)
                                     if isinstance(workers, int) and not isinstance(workers, bool) else DEFAULT_STEAMCMD_WORKERS)
     settings["check_pack_on_launch"] = payload.get("check_pack_on_launch") is not False
     settings["details_side"] = "left" if payload.get("details_side") == "left" else "right"
+    settings["config_layout"] = "panel" if payload.get("config_layout") == "panel" else "popup"
+    settings["config_panel_open"] = payload.get("config_panel_open") is not False
     panel = payload.get("details_panel")
     settings["details_panel"] = panel if panel in ("auto", "open", "closed") else "auto"
     action = payload.get("missing_mods_action")

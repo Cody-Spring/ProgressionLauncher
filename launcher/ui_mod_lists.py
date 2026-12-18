@@ -18,7 +18,6 @@ from .mod_list_view import ModListView
 class ModListsMixin:
     def set_mod_rows(self, rows: list[ModRow]) -> None:
         self.current_rows = rows
-        self.schedule_mod_preview(None)
         self.index_mod_library()
         self.update_missing_section()
         self.update_missing_download_button()
@@ -40,16 +39,14 @@ class ModListsMixin:
         active_rows = [(row, by_item.get(row[3])) for row in self.load_order_rows]
         result = self.current_result
         # Count the pack's entries, including DLC exclusions, against the actual load order.
-        # A verified replacement or merged provider satisfies its original pack entry.
-        pack_entries = (set(result.required) | set(result.dlc_excluded_items) | set(result.merged_items)) if result else set()
-        providers = {**result.merged_items, **result.replaced_items} if result else {}
-        pack_providers = pack_entries | {providers[item] for item in pack_entries if item in providers}
-        pack_unloaded = sum(item not in active_ids and providers.get(item) not in active_ids for item in pack_entries)
+        pack_ids = (set(result.required) | set(result.dlc_excluded_items)) if result else set()
+        pack_unloaded = len(pack_ids - active_ids)
         suppress_pack_issues = pack_unloaded <= 100
         installed = result.installed_ids if result else set()
         active_packages = {package.lower() for package in self.current_sort_result.package_ids} if result and self.current_sort_result else set()
+        unregistered = set(result.unregistered_ids) if result else set()
         package_items = {package.lower(): item for item, package in result.installed_package_ids.items()
-                         if package and item not in result.unregistered_ids} if result else {}
+                         if package and item not in unregistered} if result else {}
         available_packages = set(package_items) | {"ludeon.rimworld"} | (set(installed_expansions(result.local_mods_path)) if result else set())
         available_packages.update(package for package in active_packages if package.startswith('ludeon.rimworld'))
         issues_by_item = {}
@@ -83,9 +80,6 @@ class ModListsMixin:
         for row in self.current_rows:
             if row[3] not in active_ids:
                 groups[2 if is_missing(row) else 1].append((row, row))
-        pack_ids = set()
-        if result:
-            pack_ids = set(result.required) | set(result.dlc_excluded_items) | set(result.replaced_items) | set(result.merged_items)
         source_names = {"steam": "Steam Workshop", "local": "local folder"}
 
         def homebrew_title(collection_id: str) -> str:
@@ -93,8 +87,8 @@ class ModListsMixin:
 
         self.library_entries = ([], [], [])
         self.search_matches = {}
-        self.marked_displays = {}
-        queue_marks = self.steam_queue_marks()
+        self.item_displays = {}
+        self.queue_marks = self.steam_queue_marks()
         for kind, candidates, entries in zip(("active", "inactive", "missing"), groups, self.library_entries):
             active = kind == "active"
             for row, info in candidates:
@@ -104,7 +98,6 @@ class ModListsMixin:
                 values = (row[0], name) if active else (name,)
                 iid = f"{kind}:{item_id or row[2]}"
                 tags = []
-                provider_id = result.replaced_items.get(item_id, item_id) if result else item_id
                 if active and not item_id:
                     category = "game"
                 elif not item_id or item_id in pack_ids:
@@ -113,19 +106,19 @@ class ModListsMixin:
                     category = "extra"
                 if not item_id:
                     source = None
-                elif provider_id not in installed:
-                    source = "steam-missing" if provider_id.isdigit() else None
+                elif item_id not in installed:
+                    source = "steam-missing" if item_id.isdigit() else None
                 else:
-                    source = mod_source(result, provider_id) if result else None
-                dual = bool(result and provider_id in result.dual_source_paths)
-                entry = (result.required.get(provider_id) or result.dlc_excluded_items.get(provider_id)) if result and item_id else None
+                    source = mod_source(result, item_id) if result else None
+                dual = bool(result and item_id in result.dual_source_paths)
+                entry = (result.required.get(item_id) or result.dlc_excluded_items.get(item_id)) if result and item_id else None
                 homebrew_id = entry.homebrew if entry else ""
-                removed_by = result.homebrew_removed.get(provider_id, "") if result and item_id and category == "extra" else ""
+                removed_by = result.homebrew_removed.get(item_id, "") if result and item_id and category == "extra" else ""
                 tooltip = ""
                 if dual:
                     other = "local" if source == "steam" else "steam"
                     tooltip = f"Installed in both places. Using the {source_names[source]} copy.\nClick to use the {source_names[other]} copy instead."
-                broken = bool(result and item_id and provider_id in result.broken_subscription_ids and provider_id not in installed)
+                broken = bool(result and item_id and item_id in result.broken_subscription_ids and item_id not in installed)
                 if broken:
                     symbol = "resubscribe"
                     lead = "In Progression" if category == "pack" else self.status_label("caution")
@@ -142,7 +135,7 @@ class ModListsMixin:
                         status_text = "Skipped by your DLC choices"
                     else:
                         status_text = "Included, but disabled" if category == "pack" else "Not in Progression · Disabled"
-                    if item_id and provider_id not in installed:
+                    if item_id and item_id not in installed:
                         status_text += " · Not installed"
                 elif category == "game":
                     symbol, status_text = "game", "Game / DLC"
@@ -150,28 +143,26 @@ class ModListsMixin:
                     symbol = "homebrew" if homebrew_id else "check"
                     lead = f"Homebrew · {homebrew_title(homebrew_id)}" if homebrew_id else "In Progression"
                     status_text = lead + {"Moved Inactive": " · Moved to Inactive", "Always Enabled": " · Pinned"}.get(state, "")
-                    if state == "Moved Inactive" and item_id and provider_id not in installed:
+                    if state == "Moved Inactive" and item_id and item_id not in installed:
                         status_text += " · Not installed"
                 else:
                     symbol = "unpacked" if removed_by else "caution"
                     lead = f"Removed by {homebrew_title(removed_by)}" if removed_by else self.status_label("caution")
                     status_text = lead + {"Always Enabled": " · Pinned to always include",
                                           "Moved Active": " · Moved to Active"}.get(state, "")
-                queued = queue_marks.get(provider_id) if item_id else None
-                if queued:
-                    symbol, status_text = "waiting", queued
-                issues = (issues_by_item.get(provider_id, ())
-                          if active and not (suppress_pack_issues and
-                                             (item_id in pack_providers or provider_id in pack_providers)) else ())
+                issues = (issues_by_item.get(item_id, ())
+                          if active and not (suppress_pack_issues and item_id in pack_ids) else ())
                 dependency_text = "\n".join(f"Requires {name} ({state})" for name, state in issues)
                 if issues:
                     status_text += "\n" + dependency_text
                 display = {"values": values, "category": category, "status": symbol, "status_text": status_text,
                            "source": source, "dual": dual, "tooltip": tooltip,
-                           "has_local": bool(provider_id in installed and (source == "local" or dual)),
+                           "has_local": bool(item_id in installed and (source == "local" or dual)),
                            "dependency_issues": bool(issues), "dependency_text": dependency_text}
-                if queued:
-                    self.marked_displays.setdefault(provider_id, []).append(display)
+                if item_id:
+                    self.item_displays.setdefault(item_id, []).append((display, symbol, status_text))
+                    if item_id in self.queue_marks:
+                        self.set_queue_status(display, self.queue_marks[item_id])
                 if state in {"Missing", "Needs SteamCMD", "Needs re-subscribe"}: tags.append("missing")
                 elif state == "DLC excluded": tags.append("excluded")
                 elif state == "Always Enabled": tags.append("pinned")
@@ -237,12 +228,16 @@ class ModListsMixin:
                     counts["dependency"] = counts.get("dependency", 0) + 1
             self.list_chip_counts[kind] = counts
             self.layout_list_chips(kind)
-        eligible = [[entry for entry in group
-                     if (not (self.list_filters[kind] - {"local", "dependency"})
-                         or entry.display["status"] in self.list_filters[kind] - {"local", "dependency"})
-                     and ("local" not in self.list_filters[kind] or entry.display.get("has_local"))
-                     and ("dependency" not in self.list_filters[kind] or entry.display.get("dependency_issues"))]
-                    for kind, group in zip(list_kinds, eligible)]
+        if any_chip:
+            filtered_groups = []
+            for kind, group in zip(list_kinds, eligible):
+                filters = self.list_filters[kind]
+                statuses = filters - {"local", "dependency"}
+                filtered_groups.append([entry for entry in group
+                                        if (not statuses or entry.display["status"] in statuses)
+                                        and ("local" not in filters or entry.display["has_local"])
+                                        and ("dependency" not in filters or entry.display["dependency_issues"])])
+            eligible = filtered_groups
         counts = (self.active_count, self.inactive_count, self.missing_count)
         titles = ("Active Mods", "Inactive Mods", "Missing Mods")
         for tree, entries, all_entries, count, title in zip(self.list_trees, eligible, self.library_entries, counts, titles):
@@ -263,6 +258,10 @@ class ModListsMixin:
             if restore:
                 if set(restore) != set(tree.selection()):
                     tree.selection_set(restore)
+                if tree is not previous_tree and tree.body.winfo_ismapped():
+                    tree.see(restore[0])
+                    if previous_tree and self.focus_get() is previous_tree.body:
+                        tree.focus_set()
                 self.selected_tree = tree
             count.set(f"{title} · {len(entries):,}" + (f" / {len(all_entries):,}" if len(entries) != len(all_entries) else ""))
         if filtered:
@@ -279,7 +278,8 @@ class ModListsMixin:
         self.missing_download_button.configure(state="normal" if needs_download and idle else "disabled")
         # A missing ID was absent from both mod folders at scan time. The
         # actual subscription action rechecks Steam's folder before acting.
-        can_subscribe = result and any(item.isdigit() for item in result.missing_ids)
+        pending = self.pending_subscription_ids()
+        can_subscribe = result and any(item.isdigit() and item not in pending for item in result.missing_ids)
         self.missing_subscribe_button.configure(state="normal" if can_subscribe and idle else "disabled")
 
     def update_missing_section(self) -> None:
@@ -289,10 +289,20 @@ class ModListsMixin:
         else:
             self.missing_panel.grid_remove()
 
+    def pending_subscription_ids(self) -> set[str]:
+        """A second click can arrive before Steam has created any Workshop folders."""
+        with self.steam_lock:
+            pending = {item_id for job in [self.steam_running, *self.steam_queue]
+                       if job and job.kind == "subscribe" for item_id in job.item_ids}
+        pending.update(self.steam_subscribed_done)
+        pending.update(self.download_marks)
+        return pending
+
     def missing_subscription_targets(self, result: ScanResult) -> list[str]:
         """Missing Workshop mods you are not subscribed to yet."""
+        pending = self.pending_subscription_ids()
         return [item_id for item_id in dict.fromkeys(result.missing_ids)
-                if item_id.isdigit() and not self.is_steam_subscribed(item_id)]
+                if item_id.isdigit() and item_id not in pending and not self.is_steam_subscribed(item_id)]
 
     def subscribe_missing(self) -> None:
         result = self.current_result
@@ -336,7 +346,8 @@ class ModListsMixin:
             chips[symbol] = chip
         self.list_chips[kind] = chips
         self.list_chip_rows[kind] = (title_row, title_label, holder)
-        title_row.bind("<Configure>", lambda _event, key=kind: self.layout_list_chips(key), add="+")
+        for widget in (title_row, title_label):
+            widget.bind("<Configure>", lambda _event, key=kind: self.layout_list_chips(key), add="+")
 
     def status_label(self, symbol: str) -> str:
         """Chip and status names. With homebrew packs, "Not in Progression" becomes "Not in your pack"."""
@@ -371,12 +382,16 @@ class ModListsMixin:
                  and (counts.get(symbol) or symbol in active)]
         if len(shown) < 2 and not active:
             shown = []
+        # Game rows still make the other filters useful even when their own chip is hidden.
+        if "game" in shown and not self.show_game_filter.get():
+            shown.remove("game")
         for symbol in shown:
             chips[symbol].count = counts.get(symbol, 0)
             chips[symbol].label = self.status_label(symbol)
-        room = title_row.winfo_width() - title_label.winfo_reqwidth() - 16
+        width = title_row.winfo_width()
+        room = width - title_label.winfo_reqwidth() - 16
+        compact_chips = sum(self.chip_width(chips[symbol], True) + 4 for symbol in shown)
         if kind == "active" and hasattr(self, "reset_pack_button") and self.reset_pack_button.winfo_manager():
-            compact_chips = sum(self.chip_width(chips[symbol], True) + 4 for symbol in shown)
             reset_compact = room <= 1 or room < self.reset_pack_full_width + 10 + compact_chips
             if reset_compact != self.reset_pack_compact:
                 self.reset_pack_compact = reset_compact
@@ -384,10 +399,19 @@ class ModListsMixin:
             room -= self.reset_pack_button.winfo_reqwidth() + 10
         full = sum(self.chip_width(chips[symbol], False) + 4 for symbol in shown)
         compact = room <= 1 or full > room  # compact until the row has a real width
-        layout = (tuple(shown), compact, tuple((chips[symbol].count, chips[symbol].label) for symbol in shown), frozenset(active))
+        # Let the compact filters use their own line before any are clipped.
+        below = bool(shown and width > 1 and compact_chips > room)
+        layout = (tuple(shown), compact, below, tuple((chips[symbol].count, chips[symbol].label) for symbol in shown),
+                  frozenset(active))
         if self.list_chip_layout.get(kind) == layout:
             return
         self.list_chip_layout[kind] = layout
+        title_row.configure(height=max(30, title_label.winfo_reqheight()) + (30 if below else 0))
+        if below:
+            holder.pack(side="bottom", anchor="e", before=title_label)
+        elif holder.pack_info()["side"] != "right":
+            holder.pack_forget()
+            holder.pack(side="right")
         for chip in chips.values():
             if chip.winfo_manager() and chip.symbol not in shown:
                 chip.grid_remove()
@@ -509,7 +533,7 @@ class ModListsMixin:
         self.update_search_clear()
         if self.mod_search_after_id is not None:
             self.after_cancel(self.mod_search_after_id)
-        self.mod_search_after_id = self.after(65, self.apply_scheduled_mod_search)
+        self.mod_search_after_id = self.after(32, self.apply_scheduled_mod_search)
 
     def apply_scheduled_mod_search(self) -> None:
         self.mod_search_after_id = None
@@ -517,13 +541,11 @@ class ModListsMixin:
 
     def selected_item_ids(self) -> set[str]:
         tree = self.selected_tree or self.tree
-        ids = {self.row_item_ids[item] for item in tree.selection() if item in self.row_item_ids}
-        return {self.current_result.replaced_items.get(item, item) for item in ids} if self.current_result else ids
+        return {self.row_item_ids[item] for item in tree.selection() if item in self.row_item_ids}
 
     def selected_workshop_item_id(self) -> str | None:
         tree = self.selected_tree or self.tree
         for row_id in tree.selection():
             item_id = self.row_item_ids.get(row_id)
-            if self.current_result: item_id = self.current_result.replaced_items.get(item_id, item_id)
             if item_id and item_id.isdigit(): return item_id
         return None

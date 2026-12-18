@@ -25,7 +25,6 @@ from .config import (
     APP_ID,
     DEFAULT_STEAMCMD_WORKERS,
     MAX_STEAMCMD_WORKERS,
-    MERGED_WORKSHOP_ITEMS,
     WORKSHOP_URL,
     app_data_dir,
 )
@@ -249,16 +248,10 @@ def unavailable_workshop_message(result: ScanResult, item_ids: list[str]) -> str
         item = result.required.get(item_id)
         title = item.title if item and item.title else item_id
         lines.append(f"- {title} ({item_id}): {WORKSHOP_URL.format(id=item_id)}")
-        if item_id in MERGED_WORKSHOP_ITEMS:
-            lines.append(
-                "  Aspen is now included in updated ReGrowth 2. Update and enable ReGrowth 2, then scan again. "
-                "The launcher will skip the standalone download only after verifying the merged content. "
-                "An explicit Always Enabled selection for standalone Aspen must be reset first."
-            )
     lines.append(
         "The Workshop item may have been removed, made private, or become inaccessible. "
         "Repeating the same download will not resolve this response. Restore a complete trusted copy "
-        "or check the modpack author's replacement instructions. Other missing mods are not automatically skipped."
+        "or contact the modpack author. Other missing mods are not automatically skipped."
     )
     lines.append("Use the unavailable-mod review to skip these entries, or select them in the table and choose Disable. Skipping is saved and can be undone.")
     return "\n".join(lines)
@@ -435,8 +428,8 @@ def bootstrap_steamcmd(executable: Path, stop: threading.Event) -> bool:
 def prepare_steamcmd_workers(steamcmd: Path, count: int, local_mods_path: Path, progress, stop: threading.Event) -> list[Path]:
     """The SteamCMD executables for one download run: the configured SteamCMD, then up to count - 1
     copies the launcher keeps in its data folder. Each copy is a whole SteamCMD install of its own, so
-    the processes never share Steam's login, self-update or download records, and each links its
-    download folder to the same Mods folder. A copy that can't be set up is left out."""
+    the processes never share Steam's login, self-update or download records. Each stages its own
+    files. A copy that can't be set up is left out."""
     executables = [steamcmd]
     fresh: list[Path] = []
     for number in range(2, count + 1):
@@ -574,10 +567,12 @@ def run_steamcmd_downloads(
     checked_update_times: dict[str, int] | None = None,
     sizes: dict[str, int] | None = None,
     workers: int | None = None,
+    staged_sources: dict[str, Path] | None = None,
     stop: threading.Event | None = None,
 ) -> Path:
     """Download or update mods with SteamCMD into the Local Mods folder.
 
+    Supply an empty staged_sources dict to collect verified worker folders without installing local copies.
     With more than one worker (default: Settings > Advanced), several SteamCMD installs take batches
     from one queue and download side by side, biggest mods first. Setting `stop` ends the run early:
     no further batches start, staged downloads stop, completed items are installed, and
@@ -624,12 +619,20 @@ def run_steamcmd_downloads(
     report_count()
     steamcmd_root = steamcmd.parent
     downloaded_root = result.local_mods_path
+    if staged_sources is not None:
+        workshop_root = steamcmd_root / "steamapps" / "workshop"
+        if (workshop_root.resolve() == result.workshop_path.parents[1].resolve()
+                or (steamcmd_root / "steamapps" / f"appmanifest_{APP_ID}.acf").exists()
+                or any(path_is_junction_or_link(path) for path in
+                       (steamcmd_root / "steamapps", workshop_root, workshop_root / "content"))):
+            raise RuntimeError("Use a separate SteamCMD installation outside the Steam library.")
     if not downloaded_root.is_dir() and not rimworld_game_root_from_mods_path(downloaded_root).is_dir():
         raise RuntimeError(f"RimWorld wasn't found for the configured Local Mods folder: {downloaded_root}")
     downloaded_root.mkdir(parents=True, exist_ok=True)
-    recover_staged_replacements(downloaded_root)
-    installed_times = parse_steamcmd_update_times(steamcmd_root, downloaded_root)
-    write_installed_records(downloaded_root, installed_times)
+    if staged_sources is None:
+        recover_staged_replacements(downloaded_root)
+        installed_times = parse_steamcmd_update_times(steamcmd_root, downloaded_root)
+        write_installed_records(downloaded_root, installed_times)
     existing_content = steamcmd_root / 'steamapps' / 'workshop' / 'content' / APP_ID
     if path_is_junction_or_link(existing_content):
         try:
@@ -647,6 +650,9 @@ def run_steamcmd_downloads(
         progress(f"Downloading with {len(executables)} SteamCMD processes side by side.")
 
     def loadable_ids(item_ids: list[str]) -> set[str]:
+        if staged_sources is not None:
+            with state_lock:
+                return set(item_ids).intersection(staged_sources)
         return {item_id for item_id in item_ids if read_package_id(downloaded_root / item_id)}
 
     def run_batch(executable: Path, label: str, batch: list[str], retry: bool) -> bool:
@@ -774,6 +780,14 @@ def run_steamcmd_downloads(
                     continue
                 # Another repeated command can report success for the same item.
                 batch_finished.remove(item_id)
+                if staged_sources is not None:
+                    if read_package_id(staging / item_id):
+                        with state_lock:
+                            staged_sources[item_id] = staging / item_id
+                        mark_completed(item_id)
+                    else:
+                        detected_error = True
+                    continue
                 promote_staged_mod(staging / item_id, downloaded_root, item_id, result.display_mod_name(item_id))
                 with state_lock:
                     if item_id in checked_ids:
@@ -817,6 +831,9 @@ def run_steamcmd_downloads(
         def next_batch(executable: Path) -> list[str]:
             """With queue_lock held."""
             size = parallel_batch_size(waiting_count(), outcome["running"])
+            if staged_sources is not None:
+                # Even a two-mod fast subscription should be shared across two workers.
+                size = min(size, math.ceil(len(item_ids) / len(executables)))
             source = own[executable] or shared
             if source:
                 if item_sizes.get(source[0], 0) > LARGE_MOD_BYTES:

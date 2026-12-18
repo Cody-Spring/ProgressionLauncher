@@ -75,9 +75,9 @@ def check_apple_silicon(progressor, root: Path) -> None:
     except RuntimeError as exc:
         assert_true("softwareupdate --install-rosetta" in str(exc), "Missing-Rosetta error should say how to install it.")
     assert_true(progressor.launcher_machine() == "arm64", "Apple Silicon Macs (even under Rosetta) should get arm64 updates.")
-    releases = [{"tag_name": "v9.0.0-macos-test", "prerelease": True, "assets": [
-        {"name": "ProgressionLauncher-macOS-v9.0.0-arm64-test.zip", "state": "uploaded"},
-        {"name": "ProgressionLauncher-macOS-v9.0.0-x86_64-test.zip", "state": "uploaded"},
+    releases = [{"tag_name": "v1.9.0-macos-test", "prerelease": True, "assets": [
+        {"name": "ProgressionLauncher-macOS-v1.9.0-arm64-test.zip", "state": "uploaded"},
+        {"name": "ProgressionLauncher-macOS-v1.9.0-x86_64-test.zip", "state": "uploaded"},
     ]}]
     update = progressor.select_update(releases, "1.0.0", "darwin", progressor.launcher_machine())
     assert_true(update is not None and "arm64" in update.asset, "Mac update should pick the arm64 zip.")
@@ -185,12 +185,12 @@ def check_mac_self_update(progressor, root: Path) -> None:
     built = root / "built"
     built.mkdir()
     make_app(built, new_script)
-    payload_path = root / "ProgressionLauncher-macOS-v9.0.0-arm64-test.zip"
+    payload_path = root / "ProgressionLauncher-macOS-v1.9.0-arm64-test.zip"
     with zipfile.ZipFile(payload_path, "w") as archive:
         for path in sorted(built.rglob("*")):
             archive.write(path, path.relative_to(built))
     payload = payload_path.read_bytes()
-    update = progressor.LauncherUpdate("9.0.0", "v9.0.0-macos-test", payload_path.name, True)
+    update = progressor.LauncherUpdate("1.9.0", "v1.9.0-macos-test", payload_path.name, True)
     listing = f"{hashlib.sha256(payload).hexdigest()}  {payload_path.name}\n".encode()
 
     def unzip(archive: Path, destination: Path) -> None:

@@ -101,12 +101,12 @@ def active_mod_item_ids(result: ScanResult) -> list[str]:
     return [item for item in active if item not in result.dlc_exclusions]
 
 
-def build_vanilla_sorted_active_list(result: ScanResult) -> SortResult:
+def build_vanilla_sorted_active_list(result: ScanResult, *, known=None) -> SortResult:
     ludeon_mods = [package for package in existing_ludeon_active_mods(result.mods_config_path, result.local_mods_path)
                    if package not in result.excluded_dlcs]
     existing_order = existing_active_mods(result.mods_config_path)
     active_item_ids = active_mod_item_ids(result)
-    metadata = read_installed_metadata(result.item_paths, active_item_ids)
+    metadata = read_installed_metadata(result.item_paths, active_item_ids, known)
     game_version = scan_game_version(result.local_mods_path, result.mods_config_path)
     active_package_ids = [
         result.installed_package_ids[item_id]
@@ -186,7 +186,8 @@ def build_vanilla_sorted_active_list(result: ScanResult) -> SortResult:
     )
 
 
-def sort_cache_key(result: ScanResult) -> str:
+def sort_cache_key(result: ScanResult, *, verified=None) -> str:
+    """Always validate on disk. On a miss the sort can reuse only matching scan records."""
     active_item_ids = active_mod_item_ids(result)
     about_signatures: list[list[object]] = []
     for item_id in active_item_ids:
@@ -196,21 +197,19 @@ def sort_cache_key(result: ScanResult) -> str:
             stat = about_path.stat() if about_path else None
         except OSError:
             stat = None
-        about_signatures.append(
-            [
-                item_id,
-                result.installed_package_ids.get(item_id, ""),
-                stat.st_mtime_ns if stat else 0,
-                stat.st_size if stat else 0,
-            ]
-        )
+        signature = about_signature(stat) if stat else ()
+        if verified is not None and signature:
+            meta = result.preview_metadata.get(mod_path)
+            if meta and meta.signature == signature:
+                verified[mod_path] = meta
+        about_signatures.append([item_id, result.installed_package_ids.get(item_id, ""), str(mod_path), *signature])
     try:
         config_digest = hashlib.sha256(result.mods_config_path.read_bytes()).hexdigest()
     except OSError:
         config_digest = ""
     game_version = scan_game_version(result.local_mods_path, result.mods_config_path)
     payload = {
-        "sort_schema": 2,
+        "sort_schema": 3,
         "game_version": game_version,
         "load_them_last_settings": load_them_last_settings(
             result, {result.installed_package_ids.get(item, "") for item in active_item_ids},
@@ -235,12 +234,13 @@ def sort_cache_key(result: ScanResult) -> str:
 def load_cached_sort_result(result: ScanResult, key: str | None = None) -> SortResult | None:
     try:
         payload = json.loads(SORT_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
-    if payload.get("key") != (key or sort_cache_key(result)):
+    if not isinstance(payload, dict) or payload.get("key") != (key or sort_cache_key(result)):
         return None
     sort_data = payload.get("sort_result")
-    if not isinstance(sort_data, dict):
+    if (not isinstance(sort_data, dict) or not isinstance(sort_data.get("package_ids"), list)
+            or not all(isinstance(pkg, str) and pkg for pkg in sort_data["package_ids"])):
         return None
     try:
         return SortResult(
@@ -270,41 +270,25 @@ def save_cached_sort_result(result: ScanResult, sort_result: SortResult, key: st
 
 
 def get_or_build_sort_result(result: ScanResult, progress=None) -> SortResult:
-    key = sort_cache_key(result)
+    verified = {}
+    key = sort_cache_key(result, verified=verified)
     cached = load_cached_sort_result(result, key)
     if cached is not None:
         if progress:
             progress("Reused cached load order; all collection, config, and local metadata signatures match.")
         return cached
-    sort_result = build_vanilla_sorted_active_list(result)
+    sort_result = build_vanilla_sorted_active_list(result, known=verified)
     save_cached_sort_result(result, sort_result, key)
     return sort_result
-
-
-def verify_merged_replacements(result: ScanResult) -> None:
-    for old_id, new_id in result.replaced_items.items():
-        if new_id in result.dlc_exclusions or (new_id in result.disabled_ids and new_id not in result.always_enabled_ids):
-            continue
-        path = result.item_paths.get(new_id)
-        metadata = read_mod_metadata(path, new_id) if path else None
-        if new_id not in result.ready_ids or metadata is None or metadata.package_id.lower() != result.replacement_packages[old_id]:
-            raise RuntimeError(f"Replacement for {result.replacement_titles[old_id]} is missing or changed. Download and scan again before applying the mod list.")
-    for old_id, provider_id in result.merged_items.items():
-        provider = result.item_paths.get(provider_id)
-        if (provider is None or provider_id not in result.ready_ids
-                or (provider_id in result.disabled_ids and provider_id not in result.always_enabled_ids)
-                or not verified_aspen_provider(provider, result.mods_config_path, result.local_mods_path)):
-            raise RuntimeError("ReGrowth 2 changed or is no longer enabled after scanning. Scan again before replacing standalone Aspen.")
 
 
 # Imported last: these modules import this one too.
 from .models import ScanResult, SortResult
 from .mod_state import mod_item_sort_key
 from .scanning import (
+    about_signature,
     dependencies_for_version,
     read_installed_metadata,
-    read_mod_metadata,
     scan_game_version,
-    verified_aspen_provider,
 )
 from .mods_config import existing_active_mods, existing_ludeon_active_mods

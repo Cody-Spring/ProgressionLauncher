@@ -1,4 +1,4 @@
-"""A verified merger can satisfy a retired pack item; unknown missing items cannot."""
+"""A merged upload does not change the listed Workshop IDs or hide missing items."""
 from pathlib import Path
 import tempfile
 from unittest.mock import patch, Mock
@@ -32,43 +32,18 @@ with tempfile.TemporaryDirectory() as folder:
     messages=[]
     scan=lambda:app.scan_with_required(required,workshop,local,config,messages.append)
     result=scan()
-    assert result.merged_items=={old_id:provider_id}
-    assert old_id not in result.required and not app.download_target_ids(result)
-    assert old_id in required, 'Original collection snapshot must remain intact'
-    assert any('Verified replacement' in m for m in messages)
+    assert result.required == required and app.download_target_ids(result) == [old_id]
+    assert result.ready_ids == [provider_id]
+    app.save_disabled_ids({old_id})
     with patch.object(app,'rimworld_is_running',return_value=False):
-        app.prepare_live_launch_config(result,messages.append)
-    active=app.existing_active_mods(config)
-    assert 'regrowth.botr.core' in active and 'regrowth.botr.aspenforest' not in active
-    assert config.with_suffix('.xml.progressor_backup_'+app.timestamp()).exists() or list(config.parent.glob('*.progressor_backup_*'))
-
-    payload=assembly.read_bytes();assembly.unlink()
-    assert old_id in scan().missing_ids, 'Missing content must not satisfy merger'
-    before=config.read_bytes()
-    try:app.write_mods_config(result,messages.append)
-    except RuntimeError as error:assert 'changed' in str(error)
-    else:raise AssertionError('Recheck merged content before writing config')
-    assert config.read_bytes()==before
-    assembly.write_bytes(payload)
-    payload=biome.read_text();biome.write_text('<broken')
-    assert old_id in scan().missing_ids, 'Malformed content must block'
-    biome.write_text(payload)
-    app.save_disabled_ids({provider_id})
-    assert old_id in scan().missing_ids, 'Disabled provider must block'
+        app.prepare_live_launch_config(scan(),messages.append)
+    assert 'regrowth.botr.core' in app.existing_active_mods(config)
+    assert list(config.parent.glob('*.progressor_backup_*'))
     app.save_disabled_ids(set())
-    app.save_always_enabled_ids({old_id})
-    assert old_id in scan().missing_ids, 'Explicit standalone pins must not be silently rewritten'
-    app.save_always_enabled_ids(set())
-    put(local/provider_id/'About/About.xml','<ModMetaData><packageId>regrowth.botr.core</packageId></ModMetaData>')
-    assert old_id in scan().missing_ids, 'A stale preferred local copy must not borrow content from Workshop'
-    (local/provider_id/'About/About.xml').unlink()
-    original=config.read_text();config.write_text(original.replace('1.7','1.5'))
-    assert old_id in scan().missing_ids, 'Content for another game version must not qualify'
-    config.write_text(original)
-    put(provider/'loadFolders.xml','<loadFolders><v1.7><li>1.7</li></v1.7><v1.6><li>1.6</li></v1.6></loadFolders>')
-    assert old_id in scan().missing_ids, 'Do not use inactive version content'
-    put(provider/'loadFolders.xml','<loadFolders><v1.6><li>1.6</li></v1.6></loadFolders>')
+    assert scan().missing_ids == [old_id]
 
+    # Isolate the single unavailable target for the download failure checks.
+    del required[old_id]
     unknown='9999999999'
     required[unknown]=app.WorkshopItem('Content',unknown,'')
     result=scan()
@@ -92,4 +67,4 @@ with tempfile.TemporaryDirectory() as folder:
         except RuntimeError as error:assert 'Steam cannot provide' in str(error)
         else:raise AssertionError('File Not Found must block without a futile retry')
         assert popen.call_count==1
-print('Verified merger, version/local precedence, disabled/pinned protection, config backup, unknown-item blocking and unavailable download checks passed')
+print('Independent Workshop IDs, disabled/pinned protection, config backup, unknown-item blocking and unavailable download checks passed')

@@ -62,7 +62,7 @@ def select_update(releases, current_version: str, system: str, machine: str) -> 
     update = None
     for release in releases:
         tag = release.get("tag_name", "")
-        match = re.fullmatch(r"v(\d+\.\d+(?:\.\d+)?)(-macos-test|-linux-test)?", tag)
+        match = re.fullmatch(r"v(1\.\d+\.\d+)(-macos-test|-linux-test)?", tag)
         if not match or release.get("draft"):
             continue
         suffix = match[2] or ""

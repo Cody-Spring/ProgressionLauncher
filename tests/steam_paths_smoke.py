@@ -67,5 +67,20 @@ with tempfile.TemporaryDirectory() as temp:
     with patch.object(app, "steam_library_paths", lambda: [stale, current]):
         assert app.default_workshop_path() == current / "steamapps" / "workshop" / "content" / "294100"
         assert app.default_rimworld_mods_path() == current / "steamapps" / "common" / "RimWorld" / "Mods"
+        game = current / "steamapps" / "common" / "RimWorld"
+        for platform, relative in (("win32", "RimWorldWin64.exe"), ("linux", "RimWorldLinux"),
+                                   ("darwin", "RimWorldMac.app/Contents/MacOS/RimWorldMac")):
+            binary = game / relative
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.touch()
+            binary.chmod(0o755)
+            with patch.object(sys, "platform", platform):
+                assert app.steam_rimworld_executable() == binary
+                if platform == "darwin":
+                    assert app.rimworld_executable(game / "RimWorldMac.app") == binary
+                    (game / "RimWorldMac.app/Contents/Resources/Mods").mkdir(parents=True)
+                    assert app.mods_for_executable(binary) == game / "RimWorldMac.app/Contents/Resources/Mods"
+                else:
+                    assert app.mods_for_executable(binary) == game / "Mods"
 
 print("steam paths smoke ok")

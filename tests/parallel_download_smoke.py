@@ -92,7 +92,7 @@ class FakeSteamCMD:
 
 
 def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_message=None, seconds_per_mod=0.05,
-                 sizes=None, behaviour=None):
+                 sizes=None, behaviour=None, staged_sources=None):
     mods = root / 'Mods'
     mods.mkdir(parents=True, exist_ok=True)
     executables = [root / f'w{number}' / 'steamcmd.exe' for number in range(1, workers + 1)]
@@ -101,6 +101,7 @@ def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_mes
     result = app.ScanResult.__new__(app.ScanResult)
     result.required = {item: app.WorkshopItem('Core', item, f'Mod {item}') for item in targets}
     result.local_mods_path = mods
+    result.workshop_path = root / "workshop/content/294100"
     messages = []
 
     def progress(message):
@@ -117,7 +118,7 @@ def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_mes
         error = None
         try:
             app.run_steamcmd_downloads(result, progress, targets=list(targets), workers=workers, stop=stop,
-                                       checked_update_times={item: 1 for item in targets}, sizes=sizes)
+                                       checked_update_times={item: 1 for item in targets}, sizes=sizes, staged_sources=staged_sources)
         except app.DownloadsStopped as exc:
             error = exc
     return world, messages, prepare, error
@@ -125,6 +126,13 @@ def download_run(root: Path, targets, *, workers=3, broken=(), stop=None, on_mes
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
+
+    sources = {}
+    world, _, _, error = download_run(root / 'staged', ['123', '456'], workers=2, seconds_per_mod=2.5, staged_sources=sources)
+    assert error is None and set(sources) == {'123', '456'}
+    assert all(app.read_package_id(path) for path in sources.values())
+    assert len({path.parents[4] for path in sources.values()}) == 2
+    assert not list(world['mods'].iterdir()), "Fast subscriptions must never produce local duplicates"
 
     # Every mod is downloaded exactly once, by several SteamCMD processes at the same time.
     targets = [str(10_000_000 + number) for number in range(40)]

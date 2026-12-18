@@ -1,7 +1,6 @@
 """Workshop manifests (acf), broken subscriptions, re-subscribe, and Steam download tracking from logs."""
 from __future__ import annotations
 
-import math
 import json
 import os
 import re
@@ -158,7 +157,7 @@ def resubscribe_steam_mods(game_root: Path, item_ids: list[str], workshop_path: 
         entry = results.get(item_id, {})
         if entry.get("result") == STEAM_RESULT_OK:
             done.append(item_id)
-            progress(f"Re-subscribed{account} to {name(item_id)} ({item_id}). Steam is downloading it again.")
+            progress(f"Re-subscribed{account} to {name(item_id)} ({item_id}). Waiting for Steam to deliver the files.")
         else:
             failed[item_id] = "Steam couldn't subscribe again: " + steam_result_explanation(entry)
     return done, failed, account
@@ -212,12 +211,11 @@ def steam_client_acf_path(workshop_path: Path) -> Path:
 
 STEAM_DOWNLOAD_STALL_SECONDS = 180      # No sign of Steam working on the mods for this long: it's stuck.
 STEAM_DOWNLOAD_BLIND_STALL_SECONDS = 300  # The same, when Steam's logs couldn't be found.
-# Steam fetches its subscription list from its servers the moment a mod is subscribed. When that list
-# hasn't caught up yet, Steam drops the mod again ("removing unsubscribed item") right after the
-# subscribe. Subscribing again a few seconds later usually sticks; each further try waits longer.
-STEAM_UNDONE_RETRY_SECONDS = (10, 30, 60)
-STEAM_UNDONE_AGAIN_TEXT = ("Steam kept undoing the subscription because its servers hadn't caught up yet. "
-                           "Wait a minute and subscribe again, or restart Steam")
+# A cleanup log line can race the first subscription sync. Keep following files
+# and check the client's current state before ever repeating a successful request.
+SUBSCRIPTION_CHECK_DELAYS = (10, 30, 60)
+
+
 _STEAM_LOG_TIME = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]\s*(.*)$")
 _STEAM_LOG_ITEM_PATH = re.compile(r"[\\/]" + APP_ID + r"[\\/](\d+)(?:[\\/]|\"|$)")
 
@@ -292,10 +290,10 @@ def steam_client_running() -> bool | None:
     try:
         if sys.platform == "win32":
             output = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"], capture_output=True, text=True, timeout=15,
+                ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"], capture_output=True, text=True, timeout=15, check=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).stdout
-            return "steam.exe" in output.lower()
+            return "steam.exe" in output.lower() if output else None
         name = "steam_osx" if sys.platform == "darwin" else "steam"
         found = subprocess.run(["pgrep", "-x", name], capture_output=True, timeout=15)
         return True if found.returncode == 0 else False if found.returncode == 1 else None
@@ -346,14 +344,14 @@ def steam_download_error_text(reason: str) -> str:
 @dataclass
 class SteamDownload:
     item_id: str
-    state: str = "queued"  # queued, downloading, waiting, undone, done, failed, dropped
+    state: str = "queued"  # queued, downloading, waiting, done, failed, dropped
     manifest: str = ""
     staged: int = -1
     total: int = 0
     error: str = ""
-    subscribed: bool = False  # Steam logged the subscribe, so dropping it now means Steam undid it.
-    resubscribes: int = 0     # Times subscribed again after Steam undid it.
-    retry_at: float = 0.0     # When to subscribe again, on the tracker's clock (state "undone").
+    subscribed: bool = False  # Saw a subscribe event for this item.
+    resubscribes: int = 0
+    check_at: float | None = None
 
 
 class SteamDownloadTracker:
@@ -374,7 +372,6 @@ class SteamDownloadTracker:
         self.last_activity = clock()
         self.retry_at: float | None = None  # Wall-clock time Steam said it would try again.
         self.last_error = ""
-        self.newly_undone: list[str] = []
         self.lock = threading.Lock()
 
     @property
@@ -389,7 +386,7 @@ class SteamDownloadTracker:
         with self.lock:
             for item_id in item_ids:
                 download = self.items.get(item_id)
-                if download is None or download.state in {"undone", "done", "failed", "dropped"}:
+                if download is None or download.state in {"done", "failed", "dropped"}:
                     self.items[item_id] = SteamDownload(item_id, total=(sizes or {}).get(item_id, 0))
                 elif sizes and sizes.get(item_id):
                     download.total = sizes[item_id]
@@ -408,38 +405,52 @@ class SteamDownloadTracker:
                     self.items[item_id].state = "dropped"
 
     def waiting_ids(self) -> list[str]:
-        """Mods still on their way, including those waiting to be subscribed again."""
+        """Mods still on their way, including those awaiting a subscription check."""
         with self.lock:
             return [item_id for item_id, download in self.items.items()
-                    if download.state in {"queued", "downloading", "waiting", "undone"}]
+                    if download.state in {"queued", "downloading", "waiting"}]
 
     @property
     def active(self) -> bool:
         return bool(self.waiting_ids())
 
-    def take_undone(self) -> list[str]:
-        """Mods Steam undid the subscription to since the last call."""
-        with self.lock:
-            undone, self.newly_undone = self.newly_undone, []
-        return undone
-
-    def due_resubscribes(self) -> list[str]:
-        """Mods Steam undid whose wait is over. They count as queued again from here, so the caller
-        must subscribe to them now (or fail() them)."""
+    def due_subscription_checks(self) -> list[str]:
+        """Check only ambiguous log events that have not resolved on their own."""
         with self.lock:
             now = self.clock()
-            due = [download for download in self.items.values() if download.state == "undone" and now >= download.retry_at]
-            for download in due:
-                download.state, download.staged = "queued", -1
-                download.resubscribes += 1
-            if due:
-                self.last_activity = now
-            return [download.item_id for download in due]
+            return [d.item_id for d in self.items.values()
+                    if d.state == "queued" and d.check_at is not None and now >= d.check_at]
 
-    def seconds_to_retry(self, item_id: str) -> int:
-        """Whole seconds until a mod Steam undid is subscribed again (at least 1)."""
-        download = self.items.get(item_id)
-        return max(1, math.ceil(download.retry_at - self.clock())) if download is not None else 0
+    def subscriptions_to_retry(self, item_ids: list[str], results: dict) -> list[str]:
+        """Claim retries only for confirmed missing subscriptions, never unknown state."""
+        retry = []
+        with self.lock:
+            now = self.clock()
+            for item_id in item_ids:
+                d = self.items[item_id]
+                if d.state != "queued" or d.check_at is None or now < d.check_at:
+                    continue  # Removed from the queue or progressed during the check.
+                d.check_at = None
+                entry = results.get(item_id)
+                state = entry.get("state") if isinstance(entry, dict) else None
+                if type(state) is not int or state < 0:
+                    continue
+                if state & STEAM_ITEM_STATE_DOWNLOADING:
+                    d.state = "downloading"
+                    self.last_activity = now
+                    continue
+                if state & (STEAM_ITEM_STATE_SUBSCRIBED | STEAM_ITEM_STATE_DOWNLOAD_ACTIVE):
+                    continue
+                if d.resubscribes >= len(SUBSCRIPTION_CHECK_DELAYS):
+                    d.state = "failed"
+                    d.error = (f"Steam still reports no subscription after {d.resubscribes} retries. "
+                               "Check the mod in Steam and try again")
+                    continue
+                d.resubscribes += 1
+                d.subscribed = False
+                self.last_activity = now
+                retry.append(item_id)
+        return retry
 
     def fail(self, item_ids, reason: str) -> None:
         with self.lock:
@@ -468,16 +479,6 @@ class SteamDownloadTracker:
             download.state = "failed"
             download.error = steam_download_error_text(reason)
 
-    def _undone(self, download: SteamDownload) -> None:
-        """Steam dropped a mod right after subscribing to it."""
-        download.subscribed = False
-        if download.resubscribes >= len(STEAM_UNDONE_RETRY_SECONDS):
-            download.state, download.error = "failed", STEAM_UNDONE_AGAIN_TEXT
-        else:
-            download.state = "undone"
-            download.retry_at = self.clock() + STEAM_UNDONE_RETRY_SECONDS[download.resubscribes]
-        self.newly_undone.append(download.item_id)
-
     def _workshop_line(self, stamp: str, message: str) -> bool:
         """One workshop_log.txt line for RimWorld. Returns True when it shows Steam working on our mods."""
         found = re.search(r"(Subscribed to|Unsubscribed from|removing unsubscribed) item (\d+)", message)
@@ -487,10 +488,13 @@ class SteamDownloadTracker:
                 return False
             if found[1] == "Subscribed to":
                 download.subscribed = True
+                download.check_at = None
             elif found[1] == "Unsubscribed from":
-                download.subscribed = False  # The launcher's own unsubscribe (re-subscribing a broken mod), not Steam undoing.
-            elif download.subscribed and download.state in {"queued", "downloading", "waiting", "done"}:
-                self._undone(download)
+                download.subscribed = False
+                download.check_at = None
+            elif download.subscribed and download.state == "queued" and download.check_at is None:
+                delay = SUBSCRIPTION_CHECK_DELAYS[min(download.resubscribes, len(SUBSCRIPTION_CHECK_DELAYS) - 1)]
+                download.check_at = self.clock() + delay
             return True
         found = re.search(r"changed cached item (\d+), new manifest (\d+)", message)
         if found:
@@ -501,7 +505,10 @@ class SteamDownloadTracker:
             return False
         found = re.search(r"(?:Download item|added subscribed item|requested item) (\d+)", message)
         if found:
-            return found[1] in self.items
+            download = self.items.get(found[1])
+            if download and "added subscribed item" in message:
+                download.check_at = None
+            return download is not None
         if message.startswith("Starting Workshop download job"):
             self.retry_at = None
             for download in self.items.values():
@@ -546,6 +553,7 @@ class SteamDownloadTracker:
         if found:
             item_id = self.manifests.get(found[1])
             if item_id and self.items[item_id].state in {"queued", "waiting"}:
+                self.items[item_id].check_at = None
                 self.items[item_id].state = "downloading"
             return True
         found = re.match(r"AppID (\d+) (.*)$", message)
@@ -559,11 +567,10 @@ class SteamDownloadTracker:
         # Steam busy downloading another game: it is alive, and gets to the mods after that.
         return bool(re.match(r"(update started|preallocated|starting commit|Workshop update changed|App update changed)", found[2]))
 
-    def _read_logs(self) -> bool:
+    def _apply_logs(self, batches) -> bool:
         busy = False
-        for tail in self.tails:
-            workshop = tail.path.name.startswith("workshop_log")
-            for line in tail.read_new():
+        for workshop, lines in batches:
+            for line in lines:
                 parts = _STEAM_LOG_TIME.match(line.strip())
                 if not parts:
                     continue
@@ -591,34 +598,57 @@ class SteamDownloadTracker:
 
     def poll(self) -> bool:
         """Read what Steam did since the last poll. Returns True when anything changed."""
+        batches = [(tail.path.name.startswith("workshop_log"), tail.read_new()) for tail in self.tails]
         with self.lock:
-            changed = self._read_logs()
+            changed = self._apply_logs(batches)
             pending = [download for download in self.items.values() if download.state in {"queued", "downloading", "waiting"}]
         # Folder trees can be large. Do not hold the tracker lock while reading them,
         # so removing a queued item and reading progress remain responsive.
-        ready = {download.item_id for download in pending if self._files_ready(download.item_id)}
+        def folder_names(root):
+            if len(pending) < 16:
+                return None
+            try:
+                return set(os.listdir(root))
+            except FileNotFoundError:
+                return set()
+            except OSError:
+                return None  # Fall back to individual checks.
+
+        present = folder_names(self.workshop)
+        ready = {download.item_id for download in pending
+                 if (present is None or download.item_id in present) and self._files_ready(download.item_id)}
         installed: set[str] | None = None
         if ready:
             try:
                 installed = steam_workshop_records(self.workshop)[0] if steam_client_acf_path(self.workshop).is_file() else None
             except (OSError, ValueError, IndexError, RecursionError):
                 installed = None
-        staged_sizes = {download.item_id: folder_size(self.staging / download.item_id)
-                        for download in pending if download.item_id not in ready or
-                        (installed is not None and download.item_id not in installed)}
+        # Steam normally stages only a few of the queued mods. Avoid a
+        # failed directory walk per waiting mod on every large-queue poll.
+        staged_ids = folder_names(self.staging)
+        staged_sizes = {}
+        for download in pending:
+            item = download.item_id
+            if item in ready and (installed is None or item in installed):
+                continue
+            staged_sizes[item] = (folder_size(self.staging / item)
+                                  if staged_ids is None or item in staged_ids else 0)
         with self.lock:
             pending = [download for download in pending if self.items.get(download.item_id) is download
                        and download.state in {"queued", "downloading", "waiting"}]
             for download in pending:
-                if download.item_id in ready and (installed is None or download.item_id in installed):
-                    download.state = "done"
-                    changed = True
-                    continue
+                if download.item_id in ready:
+                    download.check_at = None
+                    if installed is None or download.item_id in installed:
+                        download.state = "done"
+                        changed = True
+                        continue
                 staged = staged_sizes[download.item_id]
                 if staged != download.staged:
                     if download.staged >= 0 or staged > 0:
                         changed = True
                         if staged > 0:
+                            download.check_at = None
                             download.state = "downloading"
                     download.staged = staged
             now = self.clock()
@@ -635,8 +665,8 @@ class SteamDownloadTracker:
                     reason = steam_download_error_text(self.last_error)
                 else:
                     minutes = max(1, round(self.stall_seconds / 60))
-                    reason = (f"Steam stopped working on it for {minutes} minutes. Restarting Steam usually gets it going; "
-                              "Re-subscribe on Steam if it's still missing after that")
+                    reason = (f"No download activity detected for {minutes} minutes. "
+                              "Check Steam Downloads and your Workshop folder, then refresh the mod lists")
                 for download in pending:
                     download.state = "failed"
                     download.error = reason
@@ -646,8 +676,8 @@ class SteamDownloadTracker:
     # What the launcher shows ----------------------------------------------------------------
     def _retry_text(self) -> str:
         if self.retry_at is None or self.retry_at <= self.wall():
-            return "Steam paused it and will try again shortly"
-        return "Steam paused it, retrying at " + time.strftime("%I:%M %p", time.localtime(self.retry_at)).lstrip("0")
+            return "Downloads paused by Steam"
+        return "Downloads paused by Steam · retrying at " + time.strftime("%I:%M %p", time.localtime(self.retry_at)).lstrip("0")
 
     def status_text(self, item_id: str) -> str:
         with self.lock:
@@ -655,7 +685,7 @@ class SteamDownloadTracker:
             if download is None:
                 return ""
             if download.state == "waiting":
-                return "Downloading · " + self._retry_text()
+                return self._retry_text()
             if download.state == "downloading":
                 if download.total > 0 and download.staged > 0:
                     return f"Downloading · {min(99, int(download.staged * 100 / download.total))}%"
@@ -663,11 +693,9 @@ class SteamDownloadTracker:
                     return f"Downloading · {download.staged / 1048576:.1f} MB"
                 return "Downloading on Steam"
             if download.state == "queued":
-                return "Downloading · Waiting for Steam to start"
+                return "Waiting for Steam to start"
             if download.state == "done":
                 return "Downloaded · The lists refresh when Steam finishes"
-            if download.state == "undone":
-                return f"Steam undid the subscription · Subscribing again in {self.seconds_to_retry(item_id)}s"
             return ""
 
     def marks(self) -> dict[str, str]:
@@ -677,26 +705,26 @@ class SteamDownloadTracker:
         with self.lock:
             tracked = [download for download in self.items.values() if download.state != "dropped"]
             waiting = [download for download in tracked if download.state in {"queued", "downloading", "waiting"}]
-            undone = [download.item_id for download in tracked if download.state == "undone"]
             if not waiting:
-                if undone:
-                    soonest = min(self.seconds_to_retry(item_id) for item_id in undone)
-                    return (f"Steam undid {len(undone)} subscription{'s' if len(undone) != 1 else ''} · "
-                            f"Subscribing again in {soonest}s…")
                 return ""
-            arrived = sum(1 for download in tracked if download.state == "done")
-            text = f"Steam is downloading {len(waiting)} mod{'s' if len(waiting) != 1 else ''}"
+            active = [d for d in waiting if d.state == "downloading"]
+            queued = sum(d.state == "queued" for d in waiting)
+            paused = len(waiting) - len(active) - queued
+            arrived = sum(d.state == "done" for d in tracked)
+            parts = []
+            if active:
+                parts.append(f"Steam is downloading {len(active)} mod{'s' if len(active) != 1 else ''}")
+                if all(d.total > 0 and d.staged >= 0 for d in active) and any(d.staged > 0 for d in active):
+                    staged = sum(min(d.staged, d.total) for d in active)
+                    parts.append(f"{min(99, int(staged * 100 / sum(d.total for d in active)))}%")
+            if queued:
+                parts.append(f"{queued} queued" if active else
+                             f"Waiting for Steam to start {queued} download{'s' if queued != 1 else ''}")
+            if paused:
+                parts.append(f"{paused} paused" if active or queued else self._retry_text())
             if arrived:
-                text += f" · {arrived} of {len(tracked)} arrived"
-            sized = [download for download in waiting if download.total > 0]
-            if sized and any(download.staged > 0 for download in sized):
-                staged = sum(min(max(download.staged, 0), download.total) for download in sized)
-                text += f" · {min(99, int(staged * 100 / sum(download.total for download in sized)))}%"
-            if all(download.state == "waiting" for download in waiting):
-                text += " · " + self._retry_text()
-            if undone:
-                text += f" · {len(undone)} to subscribe again"
-            return text + "…"
+                parts.append(f"{arrived} of {len(tracked)} arrived")
+            return " · ".join(parts) + "…"
 
 
 class SteamLogTail:
@@ -741,4 +769,5 @@ class SteamLogTail:
 # Imported last: these modules import this one too.
 from .workshop_api import post_steam_api
 from .homebrew import fetch_workshop_details
-from .steam_ugc import STEAM_RESULT_OK, folder_has_files, remove_mod_folder, steam_ugc_request
+from .steam_ugc import (STEAM_ITEM_STATE_DOWNLOAD_ACTIVE, STEAM_ITEM_STATE_DOWNLOADING, STEAM_ITEM_STATE_SUBSCRIBED,
+                        STEAM_RESULT_OK, folder_has_files, remove_mod_folder, steam_ugc_request)

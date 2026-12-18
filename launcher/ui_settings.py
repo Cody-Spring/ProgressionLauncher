@@ -27,8 +27,12 @@ from .steam_paths import (
     default_workshop_path,
     find_steamcmd,
     install_steamcmd,
+    mods_for_executable,
     resolved_executable_path,
+    rimworld_executable,
+    rimworld_executable_names,
     rimworld_mods_path_beside,
+    steam_rimworld_executable,
 )
 from .system import rosetta_missing_message, steamcmd_needs_rosetta
 from .workshop_api import load_collection_cache
@@ -134,18 +138,23 @@ class SettingsMixin:
             ttk.Radiobutton(body, text=label, value=value, variable=self.details_side,
                             command=self.details_side_changed).grid(row=7, column=column, sticky="w", pady=(8, 16), padx=(0, 12))
 
-        ttk.Label(body, text="ACTIVITY", style="Section.TLabel").grid(row=8, column=0, columnspan=3, sticky="w")
+        ttk.Label(body, text="Manage Configs").grid(row=8, column=0, sticky="w", pady=(0, 14))
+        for column, (value, label) in enumerate((("panel", "Side panel"), ("popup", "Button and popup")), start=1):
+            ttk.Radiobutton(body, text=label, value=value, variable=self.config_layout,
+                            command=self.config_layout_changed).grid(row=8, column=column, sticky="w", pady=(0, 14), padx=(0, 12))
+
+        ttk.Label(body, text="ACTIVITY", style="Section.TLabel").grid(row=9, column=0, columnspan=3, sticky="w")
         activity = ttk.Frame(body)
-        activity.grid(row=9, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        activity.grid(row=10, column=0, columnspan=4, sticky="w", pady=(8, 0))
         self.log_button = ttk.Button(activity, text="Hide activity" if self.log_visible else "Show activity", command=self.toggle_activity)
         self.log_button.pack(side="left", padx=(0, 6))
         ttk.Button(activity, text="Open logs", command=self.open_activity_logs).pack(side="left")
 
-        ttk.Label(body, text="STEAM", style="Section.TLabel").grid(row=10, column=0, columnspan=3, sticky="w", pady=(16, 0))
+        ttk.Label(body, text="STEAM", style="Section.TLabel").grid(row=11, column=0, columnspan=3, sticky="w", pady=(16, 0))
         ttk.Checkbutton(
             body, text="Ask before Unsubscribe and Delete",
             variable=self.confirm_removal, command=self.save_configured_paths,
-        ).grid(row=11, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ).grid(row=12, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         self.build_homebrew_tab()
 
@@ -397,6 +406,33 @@ class SettingsMixin:
             self.local_mods_path.set(str(Path(path)))
             self.save_configured_paths()
 
+    def choose_rimworld(self, *, launching: bool = False) -> Path | None:
+        parent = self if launching else self.settings_window
+        previous = self.rimworld_path.get()
+        folder = Path(previous or self.local_mods_path.get()).parent
+        title = "Choose the RimWorld executable"
+        if launching:
+            title = ("RimWorld executable not found. Choose its new location" if previous else
+                     "Steam install not found. Choose the RimWorld executable")
+        pattern = "*.exe" if sys.platform == "win32" else "*.app" if sys.platform == "darwin" else "RimWorld*"
+        while True:
+            chosen = filedialog.askopenfilename(parent=parent, title=title,
+                                                initialdir=str(folder if folder.is_dir() else Path.home()),
+                                                filetypes=[("RimWorld", pattern), ("All files", "*")])
+            if not chosen:
+                return None
+            binary = rimworld_executable(Path(chosen))
+            if binary:
+                break
+            folder = Path(chosen).parent
+            messagebox.showerror("Invalid RimWorld executable",
+                                 f"Choose the game itself, such as {rimworld_executable_names()[0]}.", parent=parent)
+        if str(binary) != previous:
+            self.rimworld_path.set(str(binary))
+            self.local_mods_path.set(str(mods_for_executable(binary)))
+            self.save_configured_paths()
+        return binary
+
     def choose_steamcmd(self) -> None:
         initial = self.steamcmd_path.get()
         initial_dir = str(Path(initial).parent) if initial else str(Path.home())
@@ -453,15 +489,20 @@ class SettingsMixin:
             previous_settings = load_settings()
             current_settings = {
                 "workshop_path": self.workshop_path.get().strip(),
+                "rimworld_path": self.rimworld_path.get(),
                 "local_mods_path": self.local_mods_path.get().strip(),
                 "mods_config_path": self.mods_config_path.get().strip(),
                 "steamcmd_path": steamcmd_text,
                 "exclude_cosmetics": self.exclude_cosmetics.get(),
+                "show_game_filter": self.show_game_filter.get(),
                 "excluded_dlcs": sorted(self.selected_excluded_dlcs()),
                 "auto_update_on_launch": self.auto_update_on_launch.get(),
+                "fast_subscribe": self.fast_subscribe.get(),
                 "steamcmd_workers": self.steamcmd_worker_setting(),
                 "check_pack_on_launch": self.check_pack_on_launch.get(),
                 "details_side": self.details_side.get(),
+                "config_layout": self.config_layout.get(),
+                "config_panel_open": self.config_panel_open.get(),
                 "details_panel": self.details_panel.get(),
                 "missing_mods_action": self.missing_mods_action.get(),
                 "confirm_removal": self.confirm_removal.get(),
@@ -473,11 +514,14 @@ class SettingsMixin:
                 return
             save_settings(current_settings)
             labels = {"workshop_path": "Workshop folder", "local_mods_path": "Local mods folder", "mods_config_path": "ModsConfig path",
-                      "steamcmd_path": "SteamCMD path",
+                      "steamcmd_path": "SteamCMD path", "rimworld_path": "RimWorld executable",
                       "exclude_cosmetics": "Exclude Cosmetics", "excluded_dlcs": "Skip DLC", "auto_update_on_launch": "Auto-update on launch",
+                      "fast_subscribe": "Fast Steam subscriptions (experimental)",
                       "steamcmd_workers": "Parallel SteamCMD downloads",
+                      "show_game_filter": "Show Game / DLC filter",
                       "check_pack_on_launch": "Check Progression for updates on launch",
                       "details_side": "Mod details panel side",
+                      "config_layout": "Manage Configs layout", "config_panel_open": "Config panel open",
                       "details_panel": "Mod details panel", "missing_mods_action": "When mods are missing at Play Now",
                       "confirm_removal": "Ask before Unsubscribe and Delete"}
             for key, label in labels.items():
@@ -492,6 +536,13 @@ class SettingsMixin:
                     self.progress(f"Setting changed: {label} — {display(before)} → {display(after)}.")
         except OSError as exc:
             self.progress(f"Could not save paths: {exc}")
+
+    def game_filter_setting_changed(self) -> None:
+        self.save_configured_paths()
+        if not self.show_game_filter.get():
+            for filters in self.list_filters.values():
+                filters.discard("game")
+        self.apply_mod_filters()
 
     def cosmetics_setting_changed(self) -> None:
         self.save_configured_paths()
@@ -515,7 +566,12 @@ class SettingsMixin:
 
     def auto_detect_paths(self) -> None:
         self.workshop_path.set(str(default_workshop_path()))
-        self.local_mods_path.set(str(default_rimworld_mods_path()))
+        steam_game = steam_rimworld_executable()
+        if steam_game:
+            self.rimworld_path.set("")
+            self.local_mods_path.set(str(mods_for_executable(steam_game)))
+        elif not self.rimworld_path.get():
+            self.local_mods_path.set(str(default_rimworld_mods_path()))
         self.mods_config_path.set(str(default_mods_config_path()))
         detected_steamcmd = find_steamcmd()
         self.steamcmd_path.set(str(detected_steamcmd) if detected_steamcmd else "")
@@ -539,7 +595,9 @@ class SettingsMixin:
         if local_mods is None or not local_mods.exists():
             workshop = Path(self.workshop_path.get().strip()) if self.workshop_path.get().strip() else None
             beside = rimworld_mods_path_beside(workshop) if workshop and workshop.exists() else None
-            self.local_mods_path.set(str(beside or default_rimworld_mods_path()))
+            manual = self.rimworld_path.get()
+            self.local_mods_path.set(str(mods_for_executable(Path(manual)) if manual else
+                                         beside or default_rimworld_mods_path()))
             detected.append("Local Mods")
 
         mods_config = Path(self.mods_config_path.get().strip()) if self.mods_config_path.get().strip() else None

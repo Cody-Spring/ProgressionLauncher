@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as temp:
         corner, middle = image.get(0, 0), image.get(8, 8)
         assert tuple(middle) == app._hex_rgb(app.Rim.BUTTON), middle
         assert image.transparency_get(0, 0) or tuple(corner) != tuple(middle), 'Corners are rounded away'
-        ui.list_chip_counts['active'] = {'check': 3, 'game': 1}
+        ui.list_chip_counts['active'] = {'check': 3, 'local': 1}
         ui.layout_list_chips('active')
         chips = [chip for chip in ui.list_chips['active'].values() if chip.winfo_manager()]
         assert len(chips) == 2 and all(chip.find_all() for chip in chips), 'Chips are drawn'

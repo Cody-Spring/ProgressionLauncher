@@ -118,6 +118,54 @@ def rimworld_libraries_first(libraries: list[Path]) -> list[Path]:
     return sorted(libraries, key=lambda library: not has_rimworld(library))
 
 
+def rimworld_executable_names() -> tuple[str, ...]:
+    if sys.platform == "win32":
+        return ("RimWorldWin64.exe", "RimWorldWin.exe", "RimWorld.exe", "RimWorldWin32.exe")
+    if sys.platform == "darwin":
+        return ("RimWorldMac", "RimWorld")
+    return ("RimWorldLinux", "RimWorldLinux.x86_64", "RimWorld.x86_64", "RimWorld")
+
+
+def rimworld_executable(path: Path) -> Path | None:
+    """Accept the game binary or a Mac application containing it."""
+    names = rimworld_executable_names()
+    if sys.platform == "darwin" and path.suffix.lower() == ".app":
+        for name in names:
+            binary = rimworld_executable(path / "Contents" / "MacOS" / name)
+            if binary:
+                return binary
+        return None
+    if path.name.lower() not in {name.lower() for name in names} or not path.is_file():
+        return None
+    if sys.platform != "win32" and not os.access(path, os.X_OK):
+        return None
+    return path.absolute()
+
+
+def steam_rimworld_executable() -> Path | None:
+    """A Workshop directory or leftover Steam manifest alone doesn't establish an install."""
+    for library in steam_library_paths():
+        apps = library / "steamapps"
+        if not (apps / f"appmanifest_{APP_ID}.acf").is_file():
+            continue
+        root = apps / "common" / "RimWorld"
+        names = ("RimWorldMac.app", "RimWorld.app") if sys.platform == "darwin" else rimworld_executable_names()
+        for name in names:
+            binary = rimworld_executable(root / name)
+            if binary:
+                return binary
+    return None
+
+
+def mods_for_executable(binary: Path) -> Path:
+    folder = binary.parent
+    if folder.name == "MacOS" and folder.parent.name == "Contents":
+        bundle = folder.parent.parent
+        candidates = (bundle / "Mods", folder.parent / "Resources" / "Mods", bundle.parent / "Mods")
+        return next((path for path in candidates if path.is_dir()), candidates[0])
+    return folder / "Mods"
+
+
 def default_workshop_path() -> Path:
     candidates = [library / "steamapps" / "workshop" / "content" / APP_ID for library in rimworld_libraries_first(steam_library_paths())]
     if not candidates:

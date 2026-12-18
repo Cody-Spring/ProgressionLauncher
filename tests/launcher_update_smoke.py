@@ -20,32 +20,38 @@ def release(tag, *names, draft=False, prerelease=False):
                 assets=[dict(name=name, state="uploaded") for name in names])
 
 
-exe = "ProgressionLauncher-v0.4.10.exe"
-apple = "ProgressionLauncher-macOS-v0.4.10-arm64-test.zip"
-intel = "ProgressionLauncher-macOS-v0.4.10-x86_64-test.zip"
-linux = "ProgressionLauncher-Linux-v0.4.10-x86_64-test.tar.gz"
+exe = "ProgressionLauncher-v1.4.10.exe"
+apple = "ProgressionLauncher-macOS-v1.4.10-arm64-test.zip"
+intel = "ProgressionLauncher-macOS-v1.4.10-x86_64-test.zip"
+linux = "ProgressionLauncher-Linux-v1.4.10-x86_64-test.tar.gz"
 releases = [
-    release("v0.4.11", "ProgressionLauncher-v0.4.11.exe", draft=True),
-    release("v0.4.11-candidate.1", "ProgressionLauncher-v0.4.11.exe", prerelease=True),
-    release("v0.4.11-macos-test", "ProgressionLauncher-macOS-v0.4.11-arm64-test.zip", prerelease=True),
-    release("v0.4.10-linux-test", linux, prerelease=True),
-    release("v0.4.10-macos-test", apple, intel, prerelease=True),
-    release("v0.4.10", exe, exe + ".sha256"),
-    release("v0.4.9", "ProgressionLauncher-v0.4.9.exe"),
+    release("v1.4.11", "ProgressionLauncher-v1.4.11.exe", draft=True),
+    release("v1.4.11-candidate.1", "ProgressionLauncher-v1.4.11.exe", prerelease=True),
+    release("v1.4.11-macos-test", "ProgressionLauncher-macOS-v1.4.11-arm64-test.zip", prerelease=True),
+    release("v1.4.10-linux-test", linux, prerelease=True),
+    release("v1.4.10-macos-test", apple, intel, prerelease=True),
+    release("v1.4.10", exe, exe + ".sha256"),
+    release("v1.4.9", "ProgressionLauncher-v1.4.9.exe"),
 ]
-windows = app.select_update(releases, "0.4.9", "win32", "AMD64")
+outside_channel = [
+    release(tag, "ProgressionLauncher.exe")
+    for tag in ("v0.99.0", "v1.8", "v2.0.0RC2", "v2.0.0", "v3.1.0")
+]
+assert app.select_update(outside_channel, "0.4.0", "win32", "AMD64") is None
+releases.extend(outside_channel)
+windows = app.select_update(releases, "1.4.9", "win32", "AMD64")
 assert windows.asset == exe and windows.checksum_available
-assert app.select_update(releases, "0.4.10", "win32", "AMD64") is None
-assert app.select_update(releases, "0.4.10-candidate.1", "win32", "AMD64") == windows
-assert app.select_update(releases, "0.4.9", "darwin", "arm64").version == "0.4.11"
-assert app.select_update(releases, "0.4.9", "darwin", "x86_64").asset == intel
-assert app.select_update(releases, "0.4.9", "linux", "x86_64").asset == linux
-assert app.select_update(releases, "0.4.9", "linux", "aarch64") is None
-stable_05 = [release("v0.5.0", "ProgressionLauncher-v0.5.0.exe", "ProgressionLauncher-v0.5.0.exe.sha256")]
-assert app.select_update(stable_05, "0.4.9", "win32", "AMD64").version == "0.5.0"
-assert app.select_update(stable_05, "0.5", "win32", "AMD64") is None
-assert app.select_update([release("v0.6", "ProgressionLauncher-v0.6.exe")], "0.5", "win32", "AMD64").version == "0.6"
-plain = app.select_update([release("v0.6", "ProgressionLauncher.exe", "ProgressionLauncher.exe.sha256")], "0.5", "win32", "AMD64")
+assert app.select_update(releases, "1.4.10", "win32", "AMD64") is None
+assert app.select_update(releases, "1.4.10-candidate.1", "win32", "AMD64") == windows
+assert app.select_update(releases, "1.4.9", "darwin", "arm64").version == "1.4.11"
+assert app.select_update(releases, "1.4.9", "darwin", "x86_64").asset == intel
+assert app.select_update(releases, "1.4.9", "linux", "x86_64").asset == linux
+assert app.select_update(releases, "1.4.9", "linux", "aarch64") is None
+stable_15 = [release("v1.5.0", "ProgressionLauncher-v1.5.0.exe", "ProgressionLauncher-v1.5.0.exe.sha256")]
+assert app.select_update(stable_15, "1.4.9", "win32", "AMD64").version == "1.5.0"
+assert app.select_update(stable_15, "1.5", "win32", "AMD64") is None
+assert app.select_update([release("v1.6.0", "ProgressionLauncher-v1.6.0.exe")], "1.5", "win32", "AMD64").version == "1.6.0"
+plain = app.select_update([release("v1.6.0", "ProgressionLauncher.exe", "ProgressionLauncher.exe.sha256")], "1.5", "win32", "AMD64")
 assert plain.asset == "ProgressionLauncher.exe" and plain.checksum_available, "Unversioned Windows builds are found too"
 
 with tempfile.TemporaryDirectory(prefix="launcher update test ") as folder:

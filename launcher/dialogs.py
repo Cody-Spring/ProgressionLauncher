@@ -27,7 +27,7 @@ class UnavailableModsDialog(tk.Toplevel):
         self.geometry("760x390")
         self.minsize(600, 340)
         ttk.Label(self, text="Some collection entries are unavailable", style="Title.TLabel").grid(row=0, column=0, sticky="w", padx=20, pady=(20, 10))
-        ttk.Label(self, text="Known replacements have already been applied. You can skip the entries below to continue.\nExisting saves may depend on them. This choice is saved and can be undone with the undo arrow.", wraplength=700).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 12))
+        ttk.Label(self, text="You can skip the entries below to continue.\nExisting saves may depend on them. This choice is saved and can be undone with the undo arrow.", wraplength=700).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 12))
         table = ttk.Treeview(self, columns=("name", "id"), show="headings", height=5)
         table.heading("name", text="Unavailable mod", anchor="w")
         table.heading("id", text="Workshop ID", anchor="w")
@@ -63,6 +63,45 @@ class SteamJob:
     kind: str
     item_ids: list[str]
     subscribed: set[str] = field(default_factory=set)  # remove: the mods to unsubscribe from first
+
+
+class SubscriptionDialog(tk.Toplevel):
+    """Explicit per-batch choice. Enter defaults to a normal Steam subscription."""
+
+    def __init__(self, parent, count):
+        super().__init__(parent)
+        self.title("Subscribe on Steam")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result = None
+        body = ttk.Frame(self, padding=20)
+        body.pack()
+        ttk.Label(body, text=f"Subscribe to {count} mod{'s' if count != 1 else ''} on Steam?",
+                  font=(UI_FONT, 12, "bold")).pack(anchor="w")
+        ttk.Label(body, text="Normal uses Steam’s download queue and keeps Steam open.\n\n"
+                  "Fast uses parallel SteamCMD downloads. It can greatly increase download speed for "
+                  "large batches. You’ll be asked to restart Steam once to import the files. "
+                  "Both options use Steam for future updates.", wraplength=460,
+                  justify="left").pack(anchor="w", pady=(10, 18))
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="left")
+        ttk.Button(buttons, text="Fast (experimental)", command=lambda: self.choose("fast")).pack(side="right")
+        normal = ttk.Button(buttons, text="Subscribe normally", style="Accent.TButton",
+                            command=lambda: self.choose("normal"))
+        normal.pack(side="right", padx=8)
+        self.bind("<Escape>", lambda _event: self.destroy())
+        normal.bind("<Return>", lambda _event: self.choose("normal"))
+        self.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 2
+        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self.grab_set()
+        normal.focus_set()
+
+    def choose(self, choice):
+        self.result = choice
+        self.destroy()
 
 
 class RemoveConfirmDialog(tk.Toplevel):
@@ -219,6 +258,7 @@ class PackUpdateDialog(tk.Toplevel):
         self.spin_after: str | None = None
         self.jobs: "queue.Queue[tuple[str, PackUpdateRow]]" = queue.Queue()
         self.queue_running = False
+        self.verifying_removals = False
         self.run_rows: list[PackUpdateRow] = []  # The rows started since the dialog was last idle.
         result = app.current_result
         self.installed = set(result.installed_ids) if result is not None else set()
@@ -267,7 +307,7 @@ class PackUpdateDialog(tk.Toplevel):
         self.bulk_frame = ttk.Frame(bar)
         self.bulk_frame.pack(side="right")
         self.stop_button = ttk.Button(self.bulk_frame, text="Stop", command=self.stop)
-        HoverTooltip(self.stop_button, lambda: "Cancel the mods that haven't started yet. Mods already being worked on finish.")
+        HoverTooltip(self.stop_button, lambda: "Cancel queued actions and stop any fast downloads before restarting Steam.")
         self.remove_all_button = ttk.Button(self.bulk_frame, style="Accent.TButton", command=self.remove_all)
         HoverTooltip(self.remove_all_button, self.remove_all_tooltip)
         self.subscribe_all_button = ttk.Button(self.bulk_frame, style="Accent.TButton", command=self.subscribe_all)
@@ -714,13 +754,16 @@ class PackUpdateDialog(tk.Toplevel):
     def update_bulk_buttons(self) -> None:
         removable = self.bulk_rows("removed")
         addable = self.bulk_rows("added")
-        if removable:
+        if self.verifying_removals:
+            self.remove_all_button.configure(text="Checking Steam...", state="disabled")
+        elif removable:
+            self.remove_all_button.configure(state="normal")
             what = "Unsubscribe and Delete removed" if any(row.subscribed for row in removable) else "Delete removed"
             self.remove_all_button.configure(text=f"{what} ({len(removable):,})")
         if addable:
             self.subscribe_all_button.configure(text=f"Subscribe to added ({len(addable):,})")
             self.download_all_button.configure(text=f"Download added locally ({len(addable):,})")
-        shown = tuple(button for button, visible in ((self.stop_button, not self.jobs.empty()),
+        shown = tuple(button for button, visible in ((self.stop_button, not self.jobs.empty() or self.app.steamcmd_stop is not None),
                                                      (self.remove_all_button, bool(removable)),
                                                      (self.subscribe_all_button, bool(addable)),
                                                      (self.download_all_button, bool(addable))) if visible)
@@ -732,7 +775,7 @@ class PackUpdateDialog(tk.Toplevel):
                 button.pack(side="left", padx=(8, 0))
 
     # --- jobs ---------------------------------------------------------------------
-    def start(self, row: PackUpdateRow, action: str) -> None:
+    def start(self, row: PackUpdateRow, action: str, *, defer=False) -> None:
         if row.state == "working":
             return
         if not self.working():
@@ -745,16 +788,23 @@ class PackUpdateDialog(tk.Toplevel):
         self.spin()
         self.jobs.put((action, row))
         self.refresh_header()
-        if not self.queue_running:
+        if not defer:
+            self.start_queue()
+
+    def start_queue(self):
+        if not self.queue_running and not self.jobs.empty():
             self.queue_running = True
             self.app.run_worker(self.run_jobs)
 
     def start_all(self, rows: list[PackUpdateRow], action: str) -> None:
         for row in rows:
-            self.start(row, action)
+            self.start(row, action, defer=True)
+        self.start_queue()
         self.refresh_header()
 
     def remove_all(self) -> None:
+        if self.verifying_removals:
+            return
         rows = self.bulk_rows("removed")
         if not rows:
             return
@@ -767,7 +817,47 @@ class PackUpdateDialog(tk.Toplevel):
             message = f"{title} {len(rows):,} mod{'s' if len(rows) != 1 else ''}? This will {what}.\n\n{listed}"
             if not self.app.ask_removal(title, message, parent=self):
                 return
-        self.start_all(rows, "remove")
+        # Verify the whole selection before queuing even the first unsubscribe.
+        self.verifying_removals = True
+        self.apply_button.state(["disabled"])
+        self.update_bulk_buttons()
+        selected = {row.item_id for row in rows}
+        progression = {row.item_id for row in rows if row.source == "progression"}
+
+        def verify() -> None:
+            try:
+                fresh = fetch_required_items(self.app.progress, refresh_titles=False, save_cache=False,
+                                             fallback_to_cache=False, api_only=True)
+                packs = active_homebrew_packs(load_homebrew_packs())
+                updates = {pack.collection_id: checked_homebrew_collection(pack, self.app.progress) for pack in packs}
+                required, _ = compose_pack(fresh, updated_homebrew_packs(packs, updates))
+                conflict = bool(progression.intersection(fresh) or selected.intersection(required))
+            except Exception as exc:
+                error = user_error_message(exc)
+                self.later(lambda: complete(error, False))
+                return
+            self.later(lambda: complete(None, conflict))
+
+        def complete(error: str | None, conflict: bool) -> None:
+            if not self.winfo_exists():
+                return
+            self.verifying_removals = False
+            self.apply_button.state(["!disabled"])
+            self.update_bulk_buttons()
+            if error is not None or conflict:
+                reason = ("Steam still lists one or more selected mods. Check for updates again." if conflict
+                          else f"Could not verify the removals with Steam.\n\n{error}")
+                messagebox.showwarning("Bulk removal cancelled", f"No mods were removed. {reason}", parent=self)
+                if conflict and not self.applied:
+                    self.app.pending_pack_items = None
+                    self.app.pending_homebrew = {}
+                    self.app.set_pack_button_state("idle")
+                    self.close()
+                return
+            pinned = load_always_enabled_ids()
+            self.start_all([row for row in rows if self.actionable(row) and row.item_id not in pinned], "remove")
+
+        self.app.run_worker(verify)
 
     def subscribe_all(self) -> None:
         self.start_all(self.bulk_rows("added"), "subscribe")
@@ -776,7 +866,9 @@ class PackUpdateDialog(tk.Toplevel):
         self.start_all(self.bulk_rows("added"), "download")
 
     def stop(self) -> None:
-        """Cancel the queued mods that haven't started. The batch already running finishes."""
+        """Cancel queued actions and stop fast downloads before the import."""
+        if self.app.steamcmd_stop is not None:
+            self.app.stop_downloads()
         stopped = []
         while True:
             try:
@@ -835,7 +927,8 @@ class PackUpdateDialog(tk.Toplevel):
                     return
                 batch = [row]
                 if action in ("subscribe", "remove"):
-                    while len(batch) < self.BATCH:
+                    combine = action == "subscribe" and self.app.fast_subscribe.get()
+                    while combine or len(batch) < self.BATCH:
                         try:
                             next_action, next_row = self.jobs.get_nowait()
                         except queue.Empty:
@@ -875,7 +968,7 @@ class PackUpdateDialog(tk.Toplevel):
 
     def job_subscribe(self, rows: list[PackUpdateRow]) -> None:
         ids = [row.item_id for row in rows]
-        report = steam_ugc_request(self.game_root(), "subscribe", ids)
+        report = self.app.subscribe_batch(self.game_root(), ids, parent=self)
         results = report.get("results", {})
         for row in rows:
             entry = results.get(row.item_id, {})
@@ -1021,16 +1114,16 @@ class PackUpdateDialog(tk.Toplevel):
 
 # Imported last: these modules import this one too.
 from .models import WorkshopItem
-from .homebrew import load_homebrew_packs
+from .homebrew import (active_homebrew_packs, checked_homebrew_collection, compose_pack,
+                       load_homebrew_packs, updated_homebrew_packs)
 from .mod_state import load_always_enabled_ids, load_settings, save_settings
-from .scanning import read_package_id
+from .scanning import fetch_required_items, read_package_id
 from .steam_ugc import (
     STEAM_REMOVAL_WAIT_SECONDS,
     STEAM_RESULT_OK,
     removal_summary,
     remove_unsubscribed_mod,
     rimworld_game_root_from_mods_path,
-    steam_ugc_request,
     unsubscribe_and_confirm,
 )
 from .steamcmd import run_steamcmd_downloads

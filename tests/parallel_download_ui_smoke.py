@@ -41,16 +41,33 @@ with tempfile.TemporaryDirectory() as temp:
     config.parent.mkdir()
     config.write_text('<ModsConfigData><version>1.6</version><activeMods><li>ludeon.rimworld</li></activeMods></ModsConfigData>')
     app.save_settings({'workshop_path': str(workshop), 'local_mods_path': str(local), 'mods_config_path': str(config)})
-    mod(local / '7001', 'test.outdated', 1_000)        # Files older than the Workshop update below.
-    mod(local / '7002', 'test.current', 2_000_000_000)  # Files newer than it.
 
     errors = []
     with patch.object(app.ProgressorApp, 'load_installed_on_startup'):
         ui = app.ProgressorApp()
         ui.withdraw()
         ui.report_callback_exception = lambda *error: errors.append(error)
+        controls = (ui.local_updates_button, ui.settings_local_updates_button)
+        assert not any(button.winfo_manager() for button in controls), 'Hidden before scanning'
+        mod(workshop / '8001', 'test.subscribed', 1_000)
+        mod(local / 'MyCustomMod', 'test.custom', 1_000)
+        custom = app.scan_with_required({}, workshop, local, config, lambda _m: None)
+        assert not app.local_update_target_ids(custom)
+        ui.current_result = custom
+        ui.render_result(custom)
+        ui.hide_stop_downloads()
+        assert not any(button.winfo_manager() for button in controls), 'Custom and subscribed mods are ineligible'
+
+        mod(local / '7001', 'test.outdated', 1_000)
+        mod(local / '7002', 'test.current', 2_000_000_000)
         result = app.scan_with_required({}, workshop, local, config, lambda _m: None)
         assert {'7001', '7002'} <= result.local_steamcmd_ids
+        ui.current_result = result
+        ui.render_result(result)
+        assert all(button.winfo_manager() for button in controls)
+        ui.current_result = custom
+        ui.render_result(custom)
+        assert not any(button.winfo_manager() for button in controls), 'Hide when the last target disappears'
         ui.current_result = result
         ui.render_result(result)
         ui.update()
@@ -64,6 +81,41 @@ with tempfile.TemporaryDirectory() as temp:
                 assert ui.steamcmd_workers.get() == app.DEFAULT_STEAMCMD_WORKERS
                 ui.show_settings(ui.advanced_frame)
                 ui.update()
+                assert not ui.fast_subscribe.get()
+                with patch.object(app, "pending_import", return_value=root / "pending.json"):
+                    ui.update_import_recovery()
+                    assert not ui.finish_import_button.winfo_manager()
+                    (root / "pending.json").write_text("{}")
+                    ui.update_import_recovery()
+                    assert ui.finish_import_button.winfo_manager() == "grid"
+                    (root / "pending.json").unlink()
+                    ui.update_import_recovery()
+                    assert not ui.finish_import_button.winfo_manager()
+                ui.fast_subscribe.set(True)
+                ui.save_configured_paths()
+                assert app.load_settings()['fast_subscribe'] is True
+                for mode in ("normal", "fast", None):
+                    dialog = app.SubscriptionDialog(ui.settings_window, 2)
+                    dialog.update_idletasks()
+                    assert dialog.winfo_reqwidth() < 650
+                    if mode:
+                        dialog.choose(mode)
+                    else:
+                        dialog.destroy()
+                    assert dialog.result == mode
+                with patch.object(ui, "subscription_prompt", return_value="normal"), \
+                     patch.object(app, "steam_ugc_request", return_value={}) as normal, \
+                     patch.object(app, "fast_subscribe_mods") as fast:
+                    ui.subscribe_batch(root, ["12"])
+                    normal.assert_called_once_with(root, "subscribe", ["12"])
+                    fast.assert_not_called()
+                with patch.object(ui, "subscription_prompt", return_value="fast"), \
+                     patch.object(app, "steam_ugc_request") as normal, \
+                     patch.object(app, "fast_subscribe_mods", return_value={}) as fast:
+                    ui.subscribe_batch(root, ["12"])
+                    normal.assert_not_called()
+                    fast.assert_called_once()
+                ui.fast_subscribe.set(False)
                 ui.steamcmd_workers.set(6)
                 ui.save_configured_paths()
                 assert app.load_settings()['steamcmd_workers'] == 6

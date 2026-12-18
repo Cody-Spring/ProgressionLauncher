@@ -22,6 +22,7 @@ from .widgets import (
     pack_status,
 )
 from .mod_list_view import ModListView
+from .config_dialogs import ConfigSidebar
 
 
 class LayoutMixin:
@@ -36,13 +37,16 @@ class LayoutMixin:
         logo_path = asset_path("assets/header.png")
         if logo_path.exists():
             self.logo_image = tk.PhotoImage(master=self, file=str(logo_path))
-            tk.Label(header, image=self.logo_image, bg=Rim.BG, bd=0).grid(row=0, column=0, rowspan=2, sticky="w")
+            self.header_logo = tk.Label(header, image=self.logo_image, bg=Rim.BG, bd=0)
+            self.header_logo.grid(row=0, column=0, rowspan=2, sticky="w")
+            self.small_logo = self.logo_image.subsample(2)
         else:
             ttk.Label(header, text="PROGRESSION", font=(UI_FONT, 28, "bold"), foreground="#f2b35d").grid(row=0, column=0, rowspan=2, sticky="w")
         self.header = header
         header.bind("<Configure>", lambda _event: self.fit_header())
-        header_buttons = ttk.Frame(header)
+        self.header_buttons = header_buttons = ttk.Frame(header)
         header_buttons.grid(row=0, column=3, padx=(8, 12))
+        header_buttons.bind("<Configure>", lambda _event: self.fit_header())
         # Shown only while SteamCMD downloads run (TasksMixin.stoppable_downloads).
         self.stop_downloads_button = ttk.Button(header_buttons, text="Stop downloads", command=self.stop_downloads,
                                                 style="Compact.TButton", width=0)
@@ -52,15 +56,12 @@ class LayoutMixin:
         # Stop downloads takes this button's place while SteamCMD runs (it can't be used then anyway).
         self.local_updates_button = ttk.Button(header_buttons, text="Local mod updates",
                                                command=self.check_local_updates_clicked, style="Compact.TButton")
-        self.local_updates_button.pack(side="left", padx=(0, 5))
         HoverTooltip(self.local_updates_button, lambda: "Compare the mods in your local Mods folder with the Steam Workshop, "
                                                         "list the ones with newer versions and offer to download them with "
                                                         "SteamCMD.\nSteam updates the mods you subscribe to itself.")
-        self.local_updates_button.bind("<Configure>", lambda _event: self.after_idle(self.fit_header), add="+")
         self.pack_update_button = ttk.Button(header_buttons, text=PACK_BUTTON_IDLE_TEXT, command=self.pack_update_button_clicked, style="Compact.TButton")
         self.pack_update_button.pack(side="left", padx=(0, 5))
         HoverTooltip(self.pack_update_button, self.pack_update_tooltip)
-        self.pack_update_button.bind("<Configure>", lambda _event: self.after_idle(self.fit_header), add="+")
         self.settings_button = ttk.Button(header_buttons, text="Settings", command=self.show_settings, style="Compact.TButton", width=0)
         self.settings_button.pack(side="left")
         # Refresh rescans the mod folders, for mods downloaded outside the launcher or a Steam download that finished.
@@ -81,10 +82,14 @@ class LayoutMixin:
         self.operation_label = ttk.Label(header, textvariable=self.busy_message, foreground="#f2b35d", width=1, anchor="e")
         self.operation_label.grid(row=1, column=1, columnspan=4, sticky="new", pady=(6, 0))
         self.operation_label.grid_remove()
+        # The status and busy text share a row. Even a two-pixel change
+        # here moves both panes and forces Tk to repaint the entire library.
+        self.status_height = max(self.summary_label.HEIGHT, self.operation_label.winfo_reqheight()) + 6
+        header.rowconfigure(1, minsize=self.status_height)
 
         self.update_banner = tk.Frame(header, bg="#17345c", highlightthickness=1,
                                       highlightbackground="#5997ef", highlightcolor="#5997ef")
-        self.update_banner.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 3))
+        self.update_banner.grid(row=3, column=0, columnspan=5, sticky="ew", pady=(8, 3))
         self.update_banner.columnconfigure(0, weight=1)
         tk.Label(self.update_banner, textvariable=self.update_label, bg="#17345c", fg="#f0f6ff",
                  font=(UI_FONT, 12, "bold")).grid(row=0, column=0, sticky="w", padx=14, pady=8)
@@ -92,6 +97,14 @@ class LayoutMixin:
                                         style="LauncherUpdate.TButton")
         self.update_button.grid(row=0, column=1, sticky="e", padx=(8, 10), pady=6)
         self.update_banner.grid_remove()
+        self.config_banner = ttk.Frame(header)
+        self.config_banner.grid(row=4, column=0, columnspan=5, sticky="ew", pady=(6, 0))
+        self.config_review_button = ttk.Button(self.config_banner, text="Review configs",
+                                               command=lambda: self.show_configs(review=True))
+        self.config_review_button.pack(side="right")
+        self.config_notice = ttk.Label(self.config_banner, width=1, anchor="e", foreground=Rim.GOLD)
+        self.config_notice.pack(side="right", fill="x", expand=True, padx=10)
+        self.config_banner.grid_remove()
 
         self.header_controls = ttk.Frame(self, padding=(20, 8, 20, 4))
         self.header_controls.grid(row=1, column=0, sticky="ew")
@@ -125,8 +138,8 @@ class LayoutMixin:
         self.settings_tabs.on_change = self.settings_tab_changed
 
         self.locations_tab.columnconfigure(0, weight=1)
-        ttk.Label(self.locations_tab, text="Where the launcher finds your mods, RimWorld's ModsConfig.xml and SteamCMD. "
-                                           "They are detected automatically; change one only if it's wrong.",
+        ttk.Label(self.locations_tab, text="Play Now uses Steam by default. Browse for RimWorld to launch it directly "
+                                           "and use its Mods folder. Auto Detect Paths restores Steam launch when installed.",
                   style="Muted.TLabel", wraplength=600, justify="left").grid(row=0, column=0, sticky="w", pady=(0, 12))
         paths = ttk.Frame(self.locations_tab)
         paths.grid(row=1, column=0, sticky="ew")
@@ -151,8 +164,11 @@ class LayoutMixin:
         steamcmd_entry.grid(row=3, column=1, sticky="ew", pady=4)
         steamcmd_entry.bind("<FocusOut>", lambda _event: self.save_configured_paths())
         ttk.Button(paths, text="Browse", command=self.choose_steamcmd).grid(row=3, column=2, padx=(8, 0), pady=4)
+        ttk.Label(paths, text="RimWorld executable").grid(row=4, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(paths, textvariable=self.rimworld_path, state="readonly").grid(row=4, column=1, sticky="ew", pady=4)
+        ttk.Button(paths, text="Browse", command=self.choose_rimworld).grid(row=4, column=2, padx=(8, 0), pady=4)
         path_actions = ttk.Frame(paths)
-        path_actions.grid(row=4, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        path_actions.grid(row=5, column=0, columnspan=3, sticky="e", pady=(10, 0))
         ttk.Button(path_actions, text="Install SteamCMD", command=self.install_steamcmd_for_user).pack(side="left")
         ttk.Button(path_actions, text="Auto Detect Paths", command=self.auto_detect_paths).pack(side="left", padx=(8, 0))
         options_row = ttk.Frame(self.advanced_frame)
@@ -196,15 +212,43 @@ class LayoutMixin:
                         "in the launcher's data folder (about 160 MB each).")
         HoverTooltip(workers_label, lambda: workers_help)
         HoverTooltip(workers_box, lambda: workers_help)
-        check_button = ttk.Button(steamcmd_options, text="Check local mods for updates",
-                                  command=self.check_local_updates_clicked)
-        check_button.pack(side="left", padx=(16, 0))
+        self.settings_local_updates_button = check_button = ttk.Button(
+            steamcmd_options, text="Check local mods for updates", command=self.check_local_updates_clicked)
         HoverTooltip(check_button, lambda: "Compare the mods in your local Mods folder with the Steam Workshop and "
                                            "download newer versions with SteamCMD. Steam updates subscribed mods itself.")
 
-        main = ttk.Frame(self)
+        self.game_filter_checkbox = ttk.Checkbutton(
+            self.advanced_frame, text="Show Game / DLC filter", variable=self.show_game_filter,
+            command=self.game_filter_setting_changed)
+        self.game_filter_checkbox.grid(row=3, column=0, sticky="w", pady=(8, 0))
+
+        ttk.Checkbutton(
+            self.advanced_frame, text="Offer fast Steam subscriptions (experimental)",
+            variable=self.fast_subscribe, command=self.save_configured_paths,
+        ).grid(row=4, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(self.advanced_frame, wraplength=590, justify="left",
+                  text="Parallel downloads can greatly increase download speed for large batches. "
+                       "Fast mode restarts Steam once after downloading. You can still subscribe normally."
+                  ).grid(row=5, column=0, sticky="w", padx=(22, 0))
+
+        self.finish_import_button = ttk.Button(self.advanced_frame, text="Finish import",
+                                                command=self.recover_workshop_import)
+        self.finish_import_button.grid(row=6, column=0, sticky="w", pady=(6, 0))
+        self.update_import_recovery()
+
+        self.workspace = ttk.Frame(self)
+        self.workspace.grid(row=4, column=0, sticky="nsew", padx=20, pady=(8, 12))
+        self.workspace.rowconfigure(0, weight=1)
+        self.compact_panels = False
+        self.panel_focus = "details"
+        self.workspace.bind("<Configure>", lambda e: self.fit_panels(e.width))
+        self.config_panel = ttk.Frame(self.workspace, style="Panel.TFrame", width=288, padding=(10, 12))
+        self.config_panel.pack_propagate(False)
+        self.config_sidebar = ConfigSidebar(self, self.config_panel)
+        self.config_handle = self.panel_handle(self.workspace, self.toggle_config_panel,
+            lambda: "Hide configs" if self.config_panel_visible() else "Show configs")
+        main = ttk.Frame(self.workspace)
         self.main_pane = main
-        main.grid(row=4, column=0, sticky="nsew", padx=20, pady=(8, 12))
         main.rowconfigure(0, weight=1)
 
         inspector = ttk.Frame(main, width=self.DETAILS_WIDTH, style="Panel.TFrame", padding=(14, 12, 14, 14))
@@ -217,7 +261,7 @@ class LayoutMixin:
                                        highlightbackground=Rim.PANEL_EDGE, highlightcolor=Rim.PANEL_EDGE)
         self.detail_preview.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.detail_preview.grid_remove()
-        self.detail_placeholder = tk.Label(inspector, text="No preview image", bg=Rim.LOG, fg=Rim.DIM, bd=0, pady=26,
+        self.detail_placeholder = tk.Label(inspector, text="No preview image", bg=Rim.LOG, fg=Rim.MUTED, bd=0, pady=6,
                                            font=(UI_FONT, 9), highlightthickness=1,
                                            highlightbackground=Rim.PANEL_EDGE, highlightcolor=Rim.PANEL_EDGE)
         self.detail_placeholder.grid(row=1, column=0, sticky="ew", pady=(0, 10))
@@ -272,17 +316,8 @@ class LayoutMixin:
         self.inspector = inspector
         self.details_visible = self.details_panel.get() == "open"
         # A slim handle between the lists and the details panel. Click it to hide or show the panel.
-        self.details_handle = tk.Canvas(main, width=16, bg=Rim.BG, highlightthickness=0, bd=0, cursor="hand2", takefocus=True)
-        self.details_handle.hover = False
-        self.details_handle.bind("<Configure>", lambda _event: self.draw_details_handle())
-        self.details_handle.bind("<Button-1>", lambda _event: self.toggle_details())
-        for key in ("<Return>", "<space>"):
-            self.details_handle.bind(key, lambda _event: self.toggle_details())
-        self.details_handle.bind("<FocusIn>", lambda _event: self.draw_details_handle())
-        self.details_handle.bind("<FocusOut>", lambda _event: self.draw_details_handle())
-        self.details_handle.bind("<Enter>", lambda _event: self.set_details_handle_hover(True))
-        self.details_handle.bind("<Leave>", lambda _event: self.set_details_handle_hover(False))
-        HoverTooltip(self.details_handle, lambda: "Hide mod details" if self.details_visible else "Show mod details")
+        self.details_handle = self.panel_handle(main, self.toggle_details,
+            lambda: "Hide mod details" if self.details_shown() else "Show mod details")
         main.bind("<Configure>", lambda event: self.fit_details_width(event.width))
 
         right = ttk.Frame(main)
@@ -364,6 +399,9 @@ class LayoutMixin:
                 self.missing_download_button = ttk.Button(missing_actions, text="Download Local Copy", style="Small.TButton",
                                                           command=self.download_missing, state="disabled")
                 self.missing_download_button.pack(side="left")
+                self.missing_actions_width = (self.missing_subscribe_button.winfo_reqwidth() + 6
+                                              + self.missing_download_button.winfo_reqwidth())
+                missing_panel.bind("<Configure>", lambda event: self.fit_missing_actions(event.width))
                 HoverTooltip(self.missing_download_button, lambda: "Download the missing mods with SteamCMD into RimWorld's Mods folder, without subscribing.")
             columns = ("order", "title") if kind == "active" else ("title",)
             frame = ttk.Frame(panel, style="Panel.TFrame", padding=3)
@@ -397,19 +435,36 @@ class LayoutMixin:
             self.list_trees.append(tree)
         lists.add(side_column, weight=1)
         lists.add(active_panel, weight=1)
+        # A paned window divides only the space *left over* after its children
+        # request widths. The Missing buttons otherwise crowd out Active Mods.
+        def balance_lists(event):
+            if event.width > 1:
+                left = max(round(event.width * 0.46), self.missing_actions_width + 10)
+                lists.sashpos(0, min(left, event.width // 2))
+
+        resize_binding = lists.bind("<Configure>", balance_lists)
+        def keep_user_split(event):
+            if str(lists.identify(event.x, event.y)) == "0":
+                lists.unbind("<Configure>", resize_binding)
+                lists.unbind("<Button-1>", drag_binding)
+        drag_binding = lists.bind("<Button-1>", keep_user_split)
         self.tree, self.inactive_tree, self.missing_tree = self.list_trees
         side_column.bind("<Configure>", lambda _event: self.fit_missing_list())
         bottom_bar = ttk.Frame(right)
         bottom_bar.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        legend = ttk.Frame(bottom_bar)
-        legend.pack(side="left")
+        self.config_button = ttk.Button(bottom_bar, text="Manage Configs", command=self.show_configs,
+                                        style="Compact.TButton", width=0)
+        HoverTooltip(self.config_button, lambda: f"Active preset · {getattr(self, 'active_config_name', 'Current Configs')}\n"
+                     "Switch presets, manage backups and compare settings with Ferny’s configs.")
         # Save, Export list and Import list act on the lists, so they sit under them. Undo has no button; Ctrl+Z still works.
         self.bind("<Control-z>", self.undo_shortcut)
         if sys.platform == "darwin":
             self.bind("<Command-z>", self.undo_shortcut)
-        self.save_button = ttk.Button(bottom_bar, text="Save", command=self.save_mod_list, style="CompactAccent.TButton", width=0)
+        self.save_button = ttk.Button(bottom_bar, text="Save", command=self.save_mod_list, style="CompactAccent.TButton",
+                                      width=0, state="disabled")
         self.save_button.pack(side="right")
-        HoverTooltip(self.save_button, lambda: "Save the Active list to RimWorld's ModsConfig.xml in this order, without starting the game.")
+        HoverTooltip(self.save_button, lambda: "Save the Active list to RimWorld's ModsConfig.xml in this order. "
+                     "Missing mods are left out.")
         self.export_list_button = ttk.Button(bottom_bar, text="Export list", command=self.export_current_list,
                                              style="Compact.TButton", width=0)
         self.export_list_button.pack(side="right", padx=(0, 6))
@@ -423,6 +478,8 @@ class LayoutMixin:
         self.pending_label = ttk.Label(bottom_bar, text="", foreground="#f2b35d")
         self.pending_label.pack(side="right", padx=(0, 10))
         HoverTooltip(self.pending_label, lambda: "The lists show your next launch. Save or Play Now writes them to RimWorld's ModsConfig.xml." if self.pending_label.cget("text") else "")
+        legend = self.source_legend = ttk.Frame(bottom_bar)
+        bottom_bar.bind("<Configure>", lambda _event: self.fit_bottom_bar())
         for kind, label in (("steam", "Steam Workshop"), ("local", "Local folder")):
             icon = tk.Canvas(legend, width=20, height=18, bg=Rim.BG, highlightthickness=0, bd=0)
             icon.create_image(10, 9, image=ui_glyph(icon, kind))
@@ -479,7 +536,7 @@ class LayoutMixin:
         left = self.details_side.get() == "left"
         for widget in (self.mod_table_frame, self.details_handle, self.inspector):
             widget.grid_forget()
-        order = [self.mod_table_frame, self.details_handle] + ([self.inspector] if self.details_visible else [])
+        order = [self.mod_table_frame, self.details_handle] + ([self.inspector] if self.details_shown() else [])
         if left:
             order.reverse()
         for column in range(3):
@@ -488,14 +545,75 @@ class LayoutMixin:
             widget.grid(row=0, column=column, sticky="nsew")
             if widget is self.mod_table_frame:
                 self.main_pane.columnconfigure(column, weight=1)
-        self.draw_details_handle()
+        self.draw_panel_handle(self.details_handle)
+        self.layout_configs()
 
-    def set_details_handle_hover(self, hover: bool) -> None:
-        self.details_handle.hover = hover
-        self.draw_details_handle()
+    def fit_panels(self, width):
+        compact = width < 1160
+        if self.compact_panels != compact:
+            self.compact_panels = compact
+            self.layout_main_panes()
 
-    def draw_details_handle(self) -> None:
-        canvas = self.details_handle
+    def details_shown(self):
+        return self.details_visible and not (self.compact_panels and self.panel_focus == "configs"
+                                             and self.config_layout.get() == "panel" and self.config_panel_open.get())
+
+    def layout_configs(self):
+        panel = self.config_layout.get() == "panel"
+        was_visible = bool(self.config_panel.grid_info())
+        self.config_button.pack_forget()
+        if not panel:
+            self.config_button.pack(side="left", before=self.save_button, padx=(0, 10))
+        order = [self.main_pane]
+        if panel:
+            order.insert(0, self.config_handle)
+            if self.config_panel_visible():
+                order.insert(0, self.config_panel)
+        if self.details_side.get() == "left":
+            order.reverse()
+        for widget in (self.config_panel, self.config_handle, self.main_pane):
+            widget.grid_forget()
+        for column in range(3):
+            self.workspace.columnconfigure(column, weight=0)
+        for column, widget in enumerate(order):
+            widget.grid(row=0, column=column, sticky="nsew")
+            if widget is self.main_pane:
+                self.workspace.columnconfigure(column, weight=1)
+        self.draw_panel_handle(self.config_handle)
+        self.fit_bottom_bar()
+        if was_visible != self.config_panel_visible():
+            self.refresh_config_panel()
+
+    def config_layout_changed(self):
+        if self.config_layout.get() == "panel":
+            self.config_panel_open.set(True)
+            self.panel_focus = "configs"
+        self.layout_main_panes()
+        self.save_configured_paths()
+
+    def toggle_config_panel(self):
+        self.config_panel_open.set(not self.config_panel_visible())
+        self.panel_focus = "configs"
+        self.layout_main_panes()
+        self.save_configured_paths()
+        return "break"
+
+    def panel_handle(self, parent, toggle, tooltip):
+        canvas = tk.Canvas(parent, width=16, bg=Rim.BG, highlightthickness=0, bd=0, cursor="hand2", takefocus=True)
+        canvas.hover = False
+        def hover(value):
+            canvas.hover = value
+            self.draw_panel_handle(canvas)
+        for key in ("<Button-1>", "<Return>", "<space>"):
+            canvas.bind(key, lambda _event: toggle())
+        for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
+            canvas.bind(event, lambda _event: self.draw_panel_handle(canvas))
+        canvas.bind("<Enter>", lambda _event: hover(True))
+        canvas.bind("<Leave>", lambda _event: hover(False))
+        HoverTooltip(canvas, tooltip)
+        return canvas
+
+    def draw_panel_handle(self, canvas) -> None:
         canvas.delete("all")
         width, height = canvas.winfo_width(), canvas.winfo_height()
         if width <= 1 or height <= 1:
@@ -510,7 +628,11 @@ class LayoutMixin:
                             image=rim_shape_image(canvas, pill_width, pill_height, fill, edge))
         # The chevron points the way the panel moves when clicked.
         toward_panel = 1 if self.details_side.get() == "right" else -1
-        direction = toward_panel if self.details_visible else -toward_panel
+        visible = self.details_shown()
+        if canvas is self.config_handle:
+            toward_panel = -toward_panel
+            visible = self.config_panel_visible()
+        direction = toward_panel if visible else -toward_panel
         color = Rim.TEXT if hover else Rim.MUTED
         canvas.create_line(cx - 2 * direction, cy - 5, cx + 2 * direction, cy, cx - 2 * direction, cy + 5,
                            fill=color, width=2, capstyle="round", joinstyle="round")
@@ -527,13 +649,34 @@ class LayoutMixin:
     PLAY_MIN_WIDTH = 170
 
     def fit_header(self) -> None:
-        """On narrow windows PLAY NOW narrows a little so the header buttons keep their room."""
-        play_width = int(self.play_button.cget("width"))
-        # The header's width with PLAY NOW at full size.
-        base = self.header.winfo_reqwidth() + (self.PLAY_WIDTH - play_width)
-        available = self.header.winfo_width()
-        target = self.PLAY_WIDTH if available <= 1 else max(self.PLAY_MIN_WIDTH, min(self.PLAY_WIDTH, self.PLAY_WIDTH - (base - available)))
-        if target != play_width:
+        """Measure the controls directly so changing the logo cannot feed back into the calculation."""
+        width = self.header.winfo_width()
+        if width <= 1:
+            return
+        # Header padding, then the gap on each side of the action group.
+        room = width - 40
+        remaining = room - self.header_buttons.winfo_reqwidth() - 20
+        stacked = remaining < self.PLAY_MIN_WIDTH
+        if stacked != getattr(self, "_header_stacked", False):
+            self._header_stacked = stacked
+            if stacked:
+                self.header_buttons.grid(row=2, column=0, columnspan=5, padx=0, pady=(5, 0), sticky="e")
+            else:
+                self.header_buttons.grid(row=0, column=3, columnspan=1, padx=(8, 12), pady=0, sticky="")
+        if stacked:
+            remaining = room
+        if hasattr(self, "header_logo"):
+            logo = self.logo_image if remaining >= self.logo_image.width() + self.PLAY_MIN_WIDTH else self.small_logo
+            if self.header_logo.cget("image") != str(logo):
+                self.header_logo.configure(image=logo)
+            if logo.width() + self.PLAY_MIN_WIDTH <= remaining:
+                if not self.header_logo.winfo_manager():
+                    self.header_logo.grid()
+                remaining -= logo.width()
+            elif self.header_logo.winfo_manager():
+                self.header_logo.grid_remove()
+        target = max(self.PLAY_MIN_WIDTH, min(self.PLAY_WIDTH, remaining))
+        if target != int(self.play_button.cget("width")):
             self.play_button.configure(width=target)
 
     def update_play_status(self) -> None:
@@ -557,14 +700,49 @@ class LayoutMixin:
             lines.append("A Progression update is available. Click the gold button to review it.")
         return "\n".join(lines)
 
-    def update_pending_badge(self) -> None:
-        """Flag when the lists differ from what RimWorld's ModsConfig.xml will load."""
+    def fit_bottom_bar(self) -> None:
+        """Keep the file actions and pending message readable before showing the legend."""
+        width = self.pending_label.master.winfo_width()
+        if width <= 1:
+            return
+        budget = width - sum(button.winfo_reqwidth() for button in
+                             (self.save_button, self.export_list_button, self.import_list_button)) - 24
+        if self.config_button.winfo_manager():
+            budget -= self.config_button.winfo_reqwidth() + 10
+        pending = self.pending_label
+        separate = pending.winfo_reqwidth() > budget and bool(pending.cget("text"))
+        if separate and pending.pack_info()["side"] != "top":
+            pending.pack(side="top", anchor="e", pady=(0, 4), padx=0,
+                         before=pending.master.pack_slaves()[0])
+        elif not separate and pending.pack_info()["side"] == "top":
+            pending.pack(side="right", anchor="center", pady=0, padx=(0, 10), after=self.import_list_button)
+        show = self.source_legend.winfo_reqwidth() + (0 if separate else pending.winfo_reqwidth()) <= budget
+        if show and not self.source_legend.winfo_manager():
+            self.source_legend.pack(side="left")
+        elif not show and self.source_legend.winfo_manager():
+            self.source_legend.pack_forget()
+
+    def update_pending_badge(self) -> bool:
+        """Keep the badge and Save button in sync with the load order RimWorld will use."""
         result, sort_result = self.current_result, self.current_sort_result
         pending = False
-        if result and sort_result:
+        if result and sort_result and sort_result.package_ids:
             planned = [package.lower() for package in config_package_ids(result, sort_result.package_ids)]
             pending = planned != raw_active_mods(result.mods_config_path)
-        self.pending_label.configure(text="● Not saved yet" if pending else "")
+        label = "● Not saved yet" if pending else ""
+        if pending and result.missing_ids:
+            label += " · Installed mods only"
+        self.pending_label.configure(text=label)
+        self.fit_bottom_bar()
+        self.save_button.configure(state="normal" if pending and not self._busy else "disabled")
+        return pending
+
+    def fit_missing_actions(self, width: int) -> None:
+        compact = width < self.missing_actions_width
+        if compact != getattr(self, "_missing_compact", False):
+            self._missing_compact = compact
+            self.missing_subscribe_button.configure(text="Subscribe" if compact else "Subscribe on Steam")
+            self.missing_download_button.configure(text="Local copy" if compact else "Download Local Copy")
 
     def fit_missing_list(self) -> None:
         """Missing Mods shrinks to its rows, giving Inactive Mods the rest of the column."""

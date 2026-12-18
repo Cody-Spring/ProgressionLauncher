@@ -10,7 +10,7 @@ from .models import WorkshopItem
 from .workshop_api import load_collection_cache, save_collection_cache
 from .homebrew import (
     effective_pack_changes,
-    fetch_homebrew_collection,
+    checked_homebrew_collection,
     homebrew_group_titles,
     load_homebrew_packs,
     save_homebrew_packs,
@@ -74,17 +74,22 @@ class PackUpdatesMixin:
             try:
                 fresh = fetch_required_items(lambda _message: None, save_cache=False, fallback_to_cache=False)
             except Exception as exc:  # Offline or Steam unavailable: keep the saved list.
+                if getattr(self, "app_closing", False):
+                    return
                 self.progress(f"Could not check Progression for updates: {exc}")
                 error = user_error_message(exc)
                 self.after(0, lambda: self.finish_pack_update_check(None, error, interactive))
                 return
             homebrew: dict[str, tuple[str, dict[str, WorkshopItem]]] = {}
             for pack in load_homebrew_packs():
+                if getattr(self, "app_closing", False):
+                    return
                 try:
-                    homebrew[pack.collection_id] = fetch_homebrew_collection(pack.collection_id, pack.items)
+                    homebrew[pack.collection_id] = checked_homebrew_collection(pack, self.progress)
                 except Exception as exc:  # One unreachable collection doesn't hide the others.
                     self.progress(f"Couldn't check homebrew pack {pack.title} for updates: {exc}")
-            self.after(0, lambda: self.finish_pack_update_check(fresh, None, interactive, homebrew=homebrew))
+            if not getattr(self, "app_closing", False):
+                self.after(0, lambda: self.finish_pack_update_check(fresh, None, interactive, homebrew=homebrew))
 
         self.run_worker(worker)
 
@@ -175,7 +180,6 @@ class PackUpdatesMixin:
                     save_homebrew_packs(updated_homebrew_packs(load_homebrew_packs(), homebrew))
                 result = self.scan_paths_with_required(dict(fresh), self.progress)
                 sort_result = get_or_build_sort_result(result, self.progress)
-                self.current_result = result
                 self.after(0, lambda: self.render_result(result, sort_result))
                 self.after(0, self.refresh_homebrew_tab)
                 self.progress("Applied the update. New mods are listed under Missing Mods.")

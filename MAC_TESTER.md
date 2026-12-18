@@ -1,6 +1,9 @@
 # Progression Launcher for macOS (test build)
 
-Apple Silicon (M-series) Macs are the main Mac target: download the **arm64** zip. An **x86_64** zip for Intel Macs is built only on request.
+There are two Mac downloads. Pick the one for your Mac (Apple menu > About This Mac: "Chip" means Apple Silicon, "Processor" means Intel):
+
+- **Apple Silicon** (M1 and newer): `ProgressionLauncher-macOS-v<version>-arm64.dmg`
+- **Intel** (older Macs): `ProgressionLauncher-macOS-v<version>-x86_64.dmg`
 
 1. Open the **.dmg** and drag **Progression Launcher** onto the Applications shortcut. (Running it from Downloads makes macOS run a hidden read-only copy, and in-app updates won't install.)
 2. The app is ad-hoc signed, not Apple-notarized. The first time, macOS blocks it: open System Settings > Privacy & Security, scroll down and click **Open Anyway**.

@@ -1,0 +1,54 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/build-macos.yml
+      - build_macos.sh
+      - progressor.py
+      - launcher/**
+      - assets/**
+      - packaging/hooks/**
+      - collection_cache.json
+      - progression_logo.png
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: arm64
+          - os: macos-26-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and package the macOS app
+        env:
+          MAC_ARCHS: ${{ matrix.arch }}
+        run: bash build_macos.sh
+      - name: Verify installer and updater archive
+        working-directory: dist
+        run: |
+          hdiutil verify ProgressionLauncher-macOS-v*-${{ matrix.arch }}.dmg
+          shasum -a 256 -c ProgressionLauncher-macOS-v*-${{ matrix.arch }}.zip.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Progression-Launcher-macOS-${{ matrix.arch }}
+          path: dist/ProgressionLauncher-macOS-v*-${{ matrix.arch }}.*
+          if-no-files-found: error
+          compression-level: 0
+      - name: Show release instructions
+        run: |
+          echo 'Extract the **Progression-Launcher-macOS-${{ matrix.arch }}** artifact once. Attach the enclosed `.dmg`, `.zip` and `.zip.sha256` files to the release. Keep the updater ZIP intact.' >> "$GITHUB_STEP_SUMMARY"

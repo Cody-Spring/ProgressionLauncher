@@ -41,9 +41,10 @@ from .save_dialogs import SavePickerDialog, SaveReviewDialog
 from .scanning import extra_mod_label, fetch_required_items, scan_with_required
 from .steamcmd import SetupCancelled, download_target_ids
 from .mods_config import write_mods_config
-from .sorting import active_mod_item_ids, get_or_build_sort_result
+from .sorting import active_mod_item_ids, build_vanilla_sorted_active_list, get_or_build_sort_result
 from .theme import UI_FONT, Rim, spinner_frames
-from .widgets import background_read, mod_folder_snapshot
+from .steam_downloads import workshop_titles
+from .widgets import background_read, mod_folder_snapshot, on_ui
 
 LUDEON_TITLES = {
     "ludeon.rimworld": "RimWorld",
@@ -103,6 +104,7 @@ class LoadOrderMixin:
         config = Path(self.mods_config_path.get())
         exclude_cosmetics = self.exclude_cosmetics.get()
         excluded_dlcs = self.selected_excluded_dlcs()
+        revision = self.scan_revision
 
         def worker() -> None:
             first_launch = False
@@ -116,10 +118,14 @@ class LoadOrderMixin:
                     try:
                         progression = fetch_required_items(self.progress)
                     except Exception as exc:  # Offline or Steam unavailable: the notice offers Try again.
+                        if self.app_closing:
+                            return
                         self.progress(f"Couldn't get the Progression mod list from Steam: {exc}")
                         self.after(0, self.show_first_launch_notice, True)
                         self.after(0, self.library_summary.set, "Couldn't reach Steam · Check your connection and try again")
                         self.after(0, self.apply_mod_filters)
+                        return
+                    if self.app_closing:
                         return
                     self.progress(f"Saved the Progression mod list ({len(progression):,} mods) on this computer. "
                                   "Future launches start from this list.")
@@ -130,17 +136,27 @@ class LoadOrderMixin:
                     self.after(0, self.library_summary.set, "Look for Progression updates to load your mods")
                     self.after(0, self.apply_mod_filters)
                     return
-                result = scan_with_required(required, workshop, local_mods, config, self.progress, exclude_cosmetics=exclude_cosmetics, excluded_dlcs=excluded_dlcs)
+                result = scan_with_required(required, workshop, local_mods, config, self.progress,
+                                            exclude_cosmetics=exclude_cosmetics, excluded_dlcs=excluded_dlcs,
+                                            defer_titles=True)
                 annotate_homebrew(result, removed, packs)
                 sort_result = get_or_build_sort_result(result, self.progress)
-                self.current_result = result
-                self.after(0, lambda: self.render_result(result, sort_result))
+                def publish():
+                    if revision == self.scan_revision:
+                        self.render_result(result, sort_result)
+                    else:
+                        self.refresh_lists_when_idle()
+                if self.app_closing:
+                    return
+                self.after(0, publish)
                 if first_launch:
                     self.progress("First-launch setup is done. Your installed mods are checked against the Progression mod list.")
                 else:
                     self.progress("Loaded your installed mods using your saved Progression mod list. "
                                   "Look for Progression updates checks Steam for changes.")
             except (RuntimeError, OSError) as exc:
+                if self.app_closing:
+                    return
                 self.progress(f"Could not load installed mods: {exc}")
                 self.after(0, self.hide_first_launch_notice)
                 self.after(0, self.library_summary.set, "Library unavailable · Check Settings › File Locations")
@@ -236,11 +252,7 @@ class LoadOrderMixin:
             item_id = package_to_item.get(package_id)
             if item_id:
                 item = result.required.get(item_id)
-                if item and item.title:
-                    title = item.title
-                else:
-                    metadata = result.metadata_for_display(item_id)
-                    title = metadata.name if metadata else package_id
+                title = result.display_mod_name(item_id)
                 if item_id in result.local_steamcmd_ids or item_id in result.adopted_local_ids or not item_id.isdigit():
                     source = "Local"
                 elif item:
@@ -266,7 +278,11 @@ class LoadOrderMixin:
         result: ScanResult,
         sort_result: SortResult | None = None,
     ) -> None:
+        if self.app_closing:
+            return
+        self.current_result = result
         self.hide_first_launch_notice()
+        self.refresh_local_update_buttons(result)
         if self.download_tracker is None:
             self.download_marks = {}  # The fresh scan shows what arrived.
         result.always_enabled_ids.difference_update(result.dlc_exclusions)
@@ -276,12 +292,19 @@ class LoadOrderMixin:
         result.missing_ids = [item for item in result.required_order if item in enabled and item not in result.installed_ids]
         ready = set(result.ready_ids)
         result.unregistered_ids = [item for item in result.required_order if item in enabled and item in result.installed_ids and item not in ready]
-        sort_result = sort_result or get_or_build_sort_result(result, self.progress)
+        # Interactive edits preview the current scan, including both copies of
+        # dual-source mods. Never persist a preview as a validated disk sort.
+        sort_result = sort_result or build_vanilla_sorted_active_list(result, known=result.preview_metadata)
         self.current_sort_result = sort_result
+        self.refresh_configs(result, sort_result)
         if self.watched_result is not result:
+            # A new scan may replace a preview on disk. Keep the current
+            # thumbnail during moves, undo and other edits to the same scan.
+            self.schedule_mod_preview(None)
             self.watched_result = result
             self.folder_snapshot = result.folder_snapshot
             self.folder_change_seen = None
+            self.load_broken_titles(result)
         pinned_installed = result.always_enabled_ids & result.installed_ids
         disabled_installed_ids = result.disabled_ids & result.installed_ids
         disabled_extra_ids = [item_id for item_id in result.extra_ids if item_id not in result.always_enabled_ids]
@@ -301,12 +324,10 @@ class LoadOrderMixin:
         rows: list[ModRow] = []
         for item_id, dlcs in sorted(result.dlc_exclusions.items(), key=lambda item: mod_item_sort_key(item[0])):
             item = result.dlc_excluded_items.get(item_id)
-            label = f"{item_id}  {item.title}" if item and item.title else extra_mod_label(result, item_id)
+            label = f"{item_id}  {result.display_mod_name(item_id)}" if item else extra_mod_label(result, item_id)
             reason = ", ".join(DLC_PACKAGES[dlc] for dlc in dlcs)
             source = item.collection if item else "Local" if not item_id.isdigit() else "Workshop"
             rows.append(("DLC excluded", source, f"{label} — requires {reason} (directly or through a dependency)", item_id))
-        # Retired uploads that a current edition (or ReGrowth 2) supplies are not listed:
-        # the lists show only what is in the pack now, and the edition itself is listed.
         for item_id in result.required_order:
             if item_id in result.disabled_ids and item_id not in result.installed_ids and item_id not in result.always_enabled_ids:
                 item = result.required[item_id]
@@ -319,7 +340,7 @@ class LoadOrderMixin:
             item = result.required[item_id]
             rows.append(("Needs SteamCMD", item.collection, f"{item_id}  {item.title}", item_id))
         for item_id in result.extra_ids:
-            if item_id in result.dlc_exclusions or item_id in result.replaced_items:
+            if item_id in result.dlc_exclusions:
                 continue
             if item_id in result.moved_active_ids:
                 state = "Moved Active"
@@ -340,7 +361,7 @@ class LoadOrderMixin:
                          result.display_mod_name(item_id), item_id))
         # Subscribed mods outside the pack that Steam left empty: listed so you can re-subscribe.
         for item_id in sorted(result.broken_subscription_ids - set(result.required) - set(result.dlc_excluded_items)
-                              - set(result.replaced_items) - result.installed_ids, key=mod_item_sort_key):
+                              - result.installed_ids, key=mod_item_sort_key):
             title = result.broken_titles.get(item_id) or "Workshop mod"
             rows.append(("Needs re-subscribe", "Workshop", f"{item_id}  {title}", item_id))
         for item_id in result.ready_ids:
@@ -354,13 +375,36 @@ class LoadOrderMixin:
                 state = "Always Disabled"
             else:
                 state = "Enabled"
-            rows.append((state, source, f"{item_id}  {item.title}", item_id))
+            rows.append((state, source, f"{item_id}  {result.display_mod_name(item_id)}", item_id))
         self.load_order_rows = self.build_load_order_rows(result, sort_result)
         self.set_mod_rows(rows)
         self.update_reset_pack_button()
         self.update_pending_badge()
         self.refresh_pack_update_state()
         self.update_play_status()
+
+    def load_broken_titles(self, result: ScanResult) -> None:
+        """A slow Workshop title lookup should never delay browsing or launching."""
+        wanted = result.broken_subscription_ids - result.required.keys() - result.broken_titles.keys()
+        if not wanted:
+            return
+        future = background_read(workshop_titles, sorted(wanted))
+
+        def finish():
+            if self.app_closing or self.current_result is not result:
+                return
+            if not future.done():
+                self.after(100, finish)
+                return
+            titles = future.result()
+            if any(titles.values()):
+                result.broken_titles.update(titles)
+                self.set_mod_rows([
+                    (state, source, f"{item}  {titles[item]}", item)
+                    if state == "Needs re-subscribe" and titles.get(item) else (state, source, label, item)
+                    for state, source, label, item in self.current_rows
+                ])
+        self.after(100, finish)
 
     def always_enable_selected(self, selected: set[str] | None = None, action: str = "Enable / pin") -> None:
         selected = set(selected) if selected is not None else self.selected_item_ids()
@@ -391,13 +435,13 @@ class LoadOrderMixin:
         self.change_mod_overrides(selected, "pinned", action)
 
     def selected_choice_ids(self, *, pack: bool) -> set[str]:
-        """Selected mods (editions for retired uploads), only the pack ones or only the extras."""
+        """Selected mods, only the pack ones or only the extras."""
         result = self.current_result
         if not result:
             return set()
-        ids = {result.replaced_items.get(item_id, item_id) for item_id in self.selected_item_ids()}
+        ids = self.selected_item_ids()
         in_pack = ids & set(result.required)
-        return in_pack if pack else ids - in_pack - set(result.dlc_exclusions) - set(result.replaced_items)
+        return in_pack if pack else ids - in_pack - set(result.dlc_exclusions)
 
     def disable_selected(self) -> None:
         """Right-click > Disable: the pack mod stays in Progression but does not load, even after a reset."""
@@ -499,8 +543,15 @@ class LoadOrderMixin:
         result, choices = ready
         folder = rimworld_saves_folder(Path(self.mods_config_path.get().strip() or result.mods_config_path))
         game_version = result.game_version or ""
-        picker = SavePickerDialog(self, folder, background_read(list_saves, folder),
-                                  lambda mods: plan_save_mod_list(result, mods, choices).change_count, game_version)
+        counts = {}
+        def differences(mods):
+            # Autosaves from one colony often have identical lists.
+            key = mods.package_ids, tuple(sorted(mods.steam_ids.items()))
+            if key not in counts:
+                counts[key] = plan_save_mod_list(result, mods, choices, include_dlc_notes=False).change_count
+            return counts[key]
+
+        picker = SavePickerDialog(self, folder, background_read(list_saves, folder), differences, game_version)
         self.wait_window(picker)
         if not picker.result:
             return
@@ -615,21 +666,25 @@ class LoadOrderMixin:
         try:
             choices = load_mod_choices()
             changes = []
+            unchanged = []
             for item_id in sorted(targets, key=mod_item_sort_key):
                 after = targets[item_id]
                 before = mod_override(item_id, choices)
                 name = self.mod_change_name(item_id)
                 if before == after:
-                    self.progress(f"Manual: {name} ({item_id}) — already {labels[after]} [{action}].")
+                    unchanged.append(f"Manual: {name} ({item_id}) — already {labels[after]} [{action}].")
                     continue
                 changes.append({"item_id": item_id, "name": name, "before": before, "after": after})
                 set_mod_choice(choices, item_id, after)
+            self.progress_batch(unchanged)
             if not changes: return True
             event = {"id": str(time.time_ns()), "time": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                      "kind": "mods", "action": action, "mods": changes}
             commit_mod_choices(choices, event)
-            for change in changes:
-                self.progress(f"Manual: {change['name']} ({change['item_id']}) — {labels[change['before']]} → {labels[change['after']]} [{action}].")
+            self.progress_batch([
+                f"Manual: {change['name']} ({change['item_id']}) — {labels[change['before']]} → {labels[change['after']]} [{action}]."
+                for change in changes
+            ])
             self.refresh_mod_overrides()
             return True
         except (OSError, ValueError) as exc:
@@ -658,8 +713,10 @@ class LoadOrderMixin:
             undo = {"id": str(time.time_ns()), "time": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                     "kind": "undo", "target": event["id"], "action": "Undo " + event["action"], "mods": event["mods"]}
             commit_mod_choices(choices, undo)
-            for change in event["mods"]:
-                self.progress(f"Undo: {change['name']} ({change['item_id']}) — {labels[change['after']]} → {labels[change['before']] }.")
+            self.progress_batch([
+                f"Undo: {change['name']} ({change['item_id']}) — {labels[change['after']]} → {labels[change['before']]}."
+                for change in event["mods"]
+            ])
             self.refresh_mod_overrides()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.progress(f"Undo failed: {exc}")
@@ -690,7 +747,7 @@ class LoadOrderMixin:
         result = self.current_result
         if not result or not download_target_ids(result):
             return
-        steamcmd = self.steamcmd_path.get().strip()
+        steamcmd = on_ui(self, self.steamcmd_path.get).strip()
         old_env = os.environ.get("STEAMCMD")
         try:
             if steamcmd:
@@ -699,7 +756,7 @@ class LoadOrderMixin:
             snapshot.update(result.required)
             fresh_result = self.download_with_unavailable_review(result, snapshot)
             sort_result = get_or_build_sort_result(fresh_result, self.progress)
-            if self.auto_activate_after_download.get():
+            if on_ui(self, self.auto_activate_after_download.get):
                 if fresh_result.missing_ids:
                     self.progress(f"Auto-activate skipped: {len(fresh_result.missing_ids)} mods are still missing.")
                 elif fresh_result.unregistered_ids:
@@ -708,8 +765,6 @@ class LoadOrderMixin:
                     )
                 else:
                     write_mods_config(fresh_result, self.progress, sort_result)
-            self.current_result = fresh_result
-            self.current_sort_result = sort_result
             self.after(0, lambda: self.render_result(fresh_result, sort_result))
         except SetupCancelled as exc:
             self.progress(str(exc))
@@ -776,33 +831,40 @@ class LoadOrderMixin:
         self.write_config()
 
     def write_config(self) -> None:
-        result = self.current_result
-        if not result:
-            messagebox.showinfo("Scan first", "Run a scan before writing ModsConfig.xml.")
+        if self._busy or not self.update_pending_badge():
             return
-        if result.missing_ids:
-            proceed = messagebox.askyesno(
-                "Missing mods",
-                f"{len(result.missing_ids)} required mods are missing. Write a config using only installed required mods?",
-            )
-            if not proceed:
-                return
+        result, sort_result = self.current_result, self.current_sort_result
+        revision = self.scan_revision
+        cosmetics = self.exclude_cosmetics.get()
+        dlcs = self.selected_excluded_dlcs()
+        paths = tuple(Path(v.get().strip()) for v in (self.workshop_path, self.local_mods_path, self.mods_config_path))
 
         def worker() -> None:
             try:
-                if result.unregistered_ids:
+                if paths != (result.workshop_path, result.local_mods_path, result.mods_config_path):
+                    raise RuntimeError("File locations changed. Refresh your mod lists before saving.")
+                # Recheck local state without fetching or applying pending pack updates.
+                fresh = scan_with_required(result.scan_items, *paths, self.progress, exclude_cosmetics=cosmetics,
+                                           excluded_dlcs=dlcs, defer_titles=True)
+                fresh.homebrew_titles = result.homebrew_titles
+                fresh.homebrew_removed = result.homebrew_removed
+                fresh.pack_name = result.pack_name
+                checked = get_or_build_sort_result(fresh, self.progress)
+                if self.app_closing:
+                    return
+                if revision != self.scan_revision:
+                    raise RuntimeError("File locations or filters changed. Refresh your mod lists before saving.")
+                if (checked.package_ids != sort_result.package_ids or fresh.mod_sources != result.mod_sources
+                        or fresh.unregistered_ids != result.unregistered_ids or fresh.missing_ids != result.missing_ids):
+                    self.after(0, lambda: self.render_result(fresh, checked))
+                    raise RuntimeError("Your installed mods or load order changed. Review the refreshed lists and save again.")
+                if fresh.unregistered_ids:
                     raise RuntimeError(
                         f"{len(result.unregistered_ids)} mods are present only as non-loadable Workshop folders. "
                         "Click Download Local Copy by Missing Mods so SteamCMD installs them into the Local Mods folder, then activate again."
                     )
-                sort_result = (
-                    self.current_sort_result
-                    if result is self.current_result and self.current_sort_result is not None
-                    else get_or_build_sort_result(result, self.progress)
-                )
-                path = write_mods_config(result, self.progress, sort_result)
-                self.after(0, lambda: self.render_result(result, sort_result))
-                self.after(0, lambda: messagebox.showinfo("Mod list saved", f"Saved the Active list to {path}"))
+                path = write_mods_config(fresh, self.progress, checked)
+                self.progress(f"Saved the Active list to {path}")
             except (RuntimeError, OSError) as exc:
                 self.progress(f"Write failed: {exc}")
                 error = user_error_message(exc)

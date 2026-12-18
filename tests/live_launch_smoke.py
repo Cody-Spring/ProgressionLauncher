@@ -17,6 +17,8 @@ class Value:
 
 class Harness:
     play_now = app.ProgressorApp.play_now
+    play_executable = app.ProgressorApp.play_executable
+    rimworld_path = Value('')
     def __init__(self, result, auto_update):
         self.result = result
         self.auto_update_on_launch = Value(auto_update)
@@ -39,7 +41,7 @@ class Harness:
     def run_busy_worker(self, label, worker): worker()
 
 
-with tempfile.TemporaryDirectory() as temp:
+with tempfile.TemporaryDirectory() as temp, patch.object(app, 'steam_rimworld_executable', return_value=Path('SteamGame')):
     root = Path(temp)
     app.ALWAYS_ENABLED_PATH = root / 'pins.json'
     app.DISABLED_MODS_PATH = root / 'disabled.json'
@@ -95,6 +97,8 @@ with tempfile.TemporaryDirectory() as temp:
 
     class MissingHarness(Harness):
         subscribe_missing_before_launch = app.ProgressorApp.subscribe_missing_before_launch
+        subscribe_batch = app.ProgressorApp.subscribe_batch
+        fast_subscribe = Value(False)
         def __init__(self, action, answer=None):
             super().__init__(rescan(), False)
             self.missing_mods_action = Value(action)
@@ -158,7 +162,19 @@ with tempfile.TemporaryDirectory() as temp:
             harness.play_now()
             launch.assert_not_called()
             assert steam.call_args.args[1:] == ('subscribe', ['456'])
-        assert "aren't ready" in errors.call_args.args[1], 'A failed subscription stops before launch'
+        assert 'Steam could not subscribe' in errors.call_args.args[1] and '456' in errors.call_args.args[1]
+        assert 'still downloading' not in errors.call_args.args[1], 'A rejected request is not a slow download'
+        errors.reset_mock()
+
+        # An accepted request with no files is different from a failed subscription.
+        harness = MissingHarness('subscribe')
+        with patch.object(app, 'STEAM_DOWNLOAD_WAIT_SECONDS', 0), \
+                patch.object(app, 'steam_ugc_request', return_value={'results': {'456': {'result': 1}}}), \
+                patch.object(app.webbrowser, 'open') as launch:
+            harness.play_now()
+            launch.assert_not_called()
+        assert '1 mod is still not ready' in errors.call_args.args[1]
+        assert 'Check Steam Downloads' in errors.call_args.args[1]
         errors.reset_mock()
 
         def subscribed(game_root, action, ids):

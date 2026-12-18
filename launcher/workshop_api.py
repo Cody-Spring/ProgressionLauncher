@@ -5,6 +5,7 @@ import concurrent.futures
 import datetime as _dt
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -140,6 +141,45 @@ def html_unescape(text: str) -> str:
     return text
 
 
+def confirm_collection_changes(cached, fresh, refetch, progress):
+    """Require matching missing IDs for multi-mod removals. A full recovery is safe too."""
+    missing = cached.keys() - fresh.keys()
+    if len(missing) < 2:
+        return fresh
+    progress(f"Rechecking {len(missing)} possible removals with Steam...")
+    confirmed = refetch()
+    still_missing = cached.keys() - confirmed.keys()
+    if still_missing and still_missing != missing:
+        raise RuntimeError("Steam returned inconsistent collection lists. Please check again later.")
+    return confirmed
+
+
+_membership_lock = threading.Lock()
+_membership_reads: dict[str, concurrent.futures.Future] = {}
+
+
+def collection_membership(collection_id: str) -> dict:
+    """Share only overlapping reads. Confirmation must always get a fresh response.
+    Title refresh, offline fallback and saving remain separate for each caller."""
+    with _membership_lock:
+        future = _membership_reads.get(collection_id)
+        owner = future is None
+        if owner:
+            future = _membership_reads[collection_id] = concurrent.futures.Future()
+    if not owner:
+        return future.result()
+    try:
+        response = post_steam_api(COLLECTION_DETAILS_URL, {"collectioncount": "1", "publishedfileids[0]": collection_id})
+    except Exception as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _membership_lock:
+            del _membership_reads[collection_id]
+    future.set_result(response)
+    return response
+
+
 def fetch_collection_items_api(
     collection_name: str,
     collection_id: str,
@@ -147,12 +187,9 @@ def fetch_collection_items_api(
     *,
     refresh_titles: bool = True,
 ) -> list[WorkshopItem]:
-    collection_response = post_steam_api(
-        COLLECTION_DETAILS_URL,
-        {"collectioncount": "1", "publishedfileids[0]": collection_id},
-    )
+    collection_response = collection_membership(collection_id)
     details = collection_response.get("response", {}).get("collectiondetails", [])
-    if not details:
+    if not details or int(details[0].get("result", 1)) != 1:
         raise RuntimeError(f"Steam returned no collection details for {collection_name}.")
     children = details[0].get("children", [])
     child_ids = [

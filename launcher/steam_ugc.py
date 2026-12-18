@@ -39,7 +39,8 @@ def rimworld_game_root_from_mods_path(local_mods_path: Path) -> Path:
 
 STEAM_UGC_ARG = "--steam-ugc"
 STEAM_RESULT_OK = 1
-STEAM_ITEM_STATE_DOWNLOAD_ACTIVE = 16 | 32  # k_EItemStateDownloading | k_EItemStateDownloadPending
+STEAM_ITEM_STATE_DOWNLOADING = 16
+STEAM_ITEM_STATE_DOWNLOAD_ACTIVE = STEAM_ITEM_STATE_DOWNLOADING | 32  # Includes DownloadPending
 STEAM_DOWNLOAD_WAIT_SECONDS = 600
 STEAM_CALLBACK_SUBSCRIBE = 1313    # RemoteStorageSubscribePublishedFileResult_t
 STEAM_CALLBACK_UNSUBSCRIBE = 1315  # RemoteStorageUnsubscribePublishedFileResult_t
@@ -81,10 +82,42 @@ def steam_init_error_message(code: int, detail: str) -> str:
     return f"Steam didn't respond{detail}. Make sure Steam is open and signed in to the account that owns RimWorld."
 
 
-def steam_ugc_call(library: Path, action: str, item_ids: list[int], *, timeout: float = 30.0) -> dict:
+def wait_for_subscription_refresh(tail, callbacks, snapshot, timeout=25):
+    """Avoid changing subscriptions during Steam's initial (potentially paged) list refresh."""
+    deadline = time.monotonic() + timeout
+    expected_count = None
+    previous = None
+    stable = 0
+    while time.monotonic() < deadline:
+        callbacks()
+        for line in tail.read_new():
+            if f"[AppID {APP_ID}]" not in line:
+                continue
+            if "Requesting updated subscription list" in line:
+                expected_count, stable = None, 0
+            elif match := re.search(r"Subscribed items.*Number of items: (\d+)", line):
+                expected_count, stable = int(match[1]), 0
+        if expected_count is not None:
+            current = snapshot()
+            if len(current) != expected_count:
+                stable = 0
+                time.sleep(0.25)
+                continue
+            stable = stable + 1 if previous == current else 1
+            if stable >= 6:
+                return current
+            previous = current
+        time.sleep(0.25)
+    raise RuntimeError("Steam hasn't confirmed a stable subscription list. Check your connection and try again.")
+
+
+def steam_ugc_call(library: Path, action: str, item_ids: list[int], *, timeout: float = 30.0, guard=None) -> dict:
     """Run inside the helper process: talk to the signed-in Steam app as RimWorld (app 294100)."""
     import ctypes
 
+    if guard is not None:
+        from .steam_downloads import SteamLogTail
+        tail = SteamLogTail(Path(guard["log"]))
     lib = ctypes.CDLL(str(library))
 
     def function(name: str, restype, *argtypes):
@@ -129,9 +162,36 @@ def steam_ugc_call(library: Path, action: str, item_ids: list[int], *, timeout: 
         if friends and persona is not None:
             name = persona(friends)
             report["user"] = name.decode("utf-8", "replace") if name else ""
+        if guard is not None:
+            user = accessor("SteamAPI_SteamUser_v", 35, 10)
+            account = function("SteamAPI_ISteamUser_GetSteamID", ctypes.c_uint64, ctypes.c_void_p)
+            online = function("SteamAPI_ISteamUser_BLoggedOn", ctypes.c_bool, ctypes.c_void_p)
+            listed = function("SteamAPI_ISteamUGC_GetSubscribedItems", ctypes.c_uint32, ctypes.c_void_p,
+                              ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint32, ctypes.c_bool)
+            if not all((user, account, online, listed, get_state)) or not online(user):
+                raise RuntimeError("Fast subscriptions require a signed-in Steam client with Workshop support.")
+
+            def snapshot():
+                entries = (ctypes.c_uint64 * 50000)()
+                count = listed(ugc, entries, len(entries), True)
+                if count >= len(entries) or len(set(entries[:count])) != count:
+                    raise RuntimeError("Steam returned an incomplete subscription list.")
+                return sorted(str(value) for value in entries[:count])
+
+            report["subscriptions"] = wait_for_subscription_refresh(tail, run_callbacks, snapshot)
+            report["account"] = str(account(user))
+            if not online(user) or not account(user) or guard.get("account", report["account"]) != report["account"]:
+                raise RuntimeError("Steam account changed or went offline. Sign in to the original account.")
+            if action == "subscribe":
+                if report["subscriptions"] != guard["subscriptions"]:
+                    raise RuntimeError("Steam subscriptions changed during the import. No requests sent.")
+                if not guard.get("recovery") and any(int(get_state(ugc, item)) != 4 for item in item_ids):
+                    raise RuntimeError("Steam did not recognize all imported files as current. No requests sent.")
         if action == "state":
+            if not get_state:
+                return report  # Unknown state must not look like an unsubscribed item (0).
             for item_id in item_ids:
-                report["results"][str(item_id)] = {"state": int(get_state(ugc, item_id)) if get_state else 0}
+                report["results"][str(item_id)] = {"state": int(get_state(ugc, item_id))}
             return report
         if action not in {"subscribe", "unsubscribe", "redownload"}:
             raise RuntimeError(f"Unknown Steam action {action}.")
@@ -359,7 +419,13 @@ def run_steam_ugc_helper(arguments: list[str]) -> int:
         if output is None:
             raise RuntimeError("Missing helper arguments.")
         item_ids = [int(value) for value in arguments[2].split(",") if value.strip().isdigit()]
-        report.update(steam_ugc_call(Path(arguments[0]), arguments[1], item_ids))
+        action = arguments[1]
+        if action in ("fast_state", "fast_subscribe"):
+            guard = json.loads(output.read_text(encoding="utf-8"))
+            item_ids = [int(value) for value in guard.pop("items")]
+            report.update(steam_ugc_call(Path(arguments[0]), action[5:], item_ids, guard=guard, timeout=120))
+        else:
+            report.update(steam_ugc_call(Path(arguments[0]), action, item_ids))
         report["ok"] = True
     except Exception as exc:  # Report every failure to the launcher instead of crashing silently.
         report["error"] = str(exc) or exc.__class__.__name__
@@ -412,7 +478,7 @@ def mac_steam_libraries_for_this_cpu(libraries: list[Path]) -> list[Path]:
     )
 
 
-def steam_ugc_request(game_root: Path, action: str, item_ids: list[str], *, timeout: float = 90.0) -> dict:
+def steam_ugc_request(game_root: Path, action: str, item_ids: list[str], *, timeout: float = 90.0, guard=None) -> dict:
     """Run one Steam Workshop request in a short-lived helper process.
 
     The helper identifies itself to Steam as RimWorld for a moment. Keeping that out of the
@@ -432,9 +498,13 @@ def steam_ugc_request(game_root: Path, action: str, item_ids: list[str], *, time
     os.close(handle)
     output = Path(output_name)
     command = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, str(REPO_ROOT / "progressor.py")]
-    command += [STEAM_UGC_ARG, str(libraries[0]), action, ",".join(numeric), str(output)]
+    if guard is not None:
+        action = "fast_" + action
+    command += [STEAM_UGC_ARG, str(libraries[0]), action, ",".join(numeric) if guard is None else "", str(output)]
     env = dict(os.environ, SteamAppId=APP_ID, SteamGameId=APP_ID, PYINSTALLER_RESET_ENVIRONMENT="1")
     try:
+        if guard is not None:
+            output.write_text(json.dumps(dict(guard, items=numeric)), encoding="utf-8")
         subprocess.run(
             command, env=env, cwd=str(app_data_dir()), timeout=timeout,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,

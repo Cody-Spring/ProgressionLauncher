@@ -53,15 +53,14 @@ with tempfile.TemporaryDirectory() as temp:
     assert '2792624577' not in result.required and '2792624577' not in result.missing_ids, 'Deleted, uninstalled entry is ignored'
     assert '2792624578' in result.required, 'A deleted entry you still have installed keeps working'
     assert any('2792624577' in m and 'deleted' in m for m in messages)
-    # A known replacement whose own upload is deleted is dropped with the retired entry.
+    # Each unavailable entry is handled independently.
     snapshot = dict(by_id)
     snapshot['3798550797'] = app.WorkshopItem('Core', '3798550797', '', True)
     snapshot['3778487830'] = app.WorkshopItem('Core', '3778487830', '', True)
     retired = app.scan_with_required(snapshot, workshop, local, config, lambda _: None)
     assert '3778487830' not in retired.required and '3778487830' not in retired.missing_ids
-    assert '3798550797' not in retired.replaced_items and '3798550797' not in retired.missing_ids
-    app.verify_merged_replacements(retired)
-    # An installed copy of the retired upload is the pack's edition once the replacement is deleted.
+    assert '3798550797' not in retired.required and '3798550797' not in retired.missing_ids
+    # An installed copy is still listed under its own ID.
     about = workshop / '3798550797' / 'About'; about.mkdir(parents=True)
     (about / 'About.xml').write_text('<ModMetaData><name>StarFix - Continued</name><packageId>guppyfacesarecute.starfix</packageId></ModMetaData>')
     snapshot['3798550797'] = app.WorkshopItem('Core', '3798550797', 'StarFix - Continued', True)
@@ -70,4 +69,4 @@ with tempfile.TemporaryDirectory() as temp:
     app.save_always_enabled_ids({'2792624577'})
     pinned = app.scan_with_required(by_id, workshop, local, config, lambda _: None)
     assert '2792624577' in pinned.missing_ids, 'An explicit pin is still reported'
-print('Deleted collection entries and deleted replacements are detected, cached, ignored when uninstalled, kept when installed or pinned')
+print('Unavailable collection entries are detected, cached, ignored when uninstalled, kept when installed or pinned')

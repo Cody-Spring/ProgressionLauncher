@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert ui.folder_read is None
 
         # Before the first scan there is nothing to compare with.
+        assert ui.save_button.instate(['disabled'])
         check_folders()
         assert not load.called
         result = app.scan_with_required(dict(required), workshop, local, config, lambda _: None)
@@ -106,19 +107,24 @@ with tempfile.TemporaryDirectory() as temp:
         assert not hasattr(ui, 'sort_button') and not hasattr(ui, 'sort_mod_list')
         assert not hasattr(ui, 'apply_button') and not hasattr(ui, 'undo_button'), 'Apply & sort and the Undo button are gone'
 
-        def run_now(_message, target):
-            target()
-            ui.update()
-
-        with patch.object(ui, 'run_busy_worker', side_effect=run_now), patch.object(app.messagebox, 'showinfo') as info:
+        with patch.object(ui, 'run_worker', side_effect=lambda target: target()), patch.object(app.messagebox, 'showinfo') as info:
             assert not config.exists()
             assert ui.pending_label.cget('text') == '● Not saved yet'
+            assert ui.save_button.instate(['!disabled'])
             ui.save_button.invoke()
+            ui.update()
             assert config.exists() and 'test.alpha' in config.read_text().lower(), 'Save writes ModsConfig.xml'
-            info.assert_called_once()
-            assert info.call_args[0][0] == 'Mod list saved'
-            ui.update_pending_badge()
+            info.assert_not_called()
+            assert ui.save_button.instate(['disabled'])
             assert not ui.pending_label.cget('text')
+            with patch.object(app, 'write_mods_config') as write:
+                ui.save_button.invoke()
+                ui.save_mod_list()
+                write.assert_not_called()
+            ui.change_mod_overrides({'80000001'}, 'inactive', 'test')
+            assert ui.save_button.instate(['!disabled'])
+            ui.undo_last_mod_change()
+            assert ui.save_button.instate(['disabled']), 'Undo restored the saved list'
         # Missing Mods only lists what the launch needs, so its buttons are always usable when it shows.
         required['80000003'] = app.WorkshopItem('Core', '80000003', 'Charlie')
         result = app.scan_with_required(dict(required), workshop, local, config, lambda _: None)
@@ -128,6 +134,21 @@ with tempfile.TemporaryDirectory() as temp:
         assert ui.missing_tree.get_children() == ('missing:80000003',) and ui.missing_panel.winfo_manager()
         assert str(ui.missing_subscribe_button['state']) == 'normal' and str(ui.missing_download_button['state']) == 'normal'
         ui.set_busy('Working'); ui.clear_busy()
+        assert ui.save_button.instate(['disabled']), 'A missing mod alone does not change the Active list'
+        ui.change_mod_overrides({'80000002'}, 'inactive', 'test')
+        assert ui.save_button.instate(['!disabled']) and 'Installed mods only' in ui.pending_label.cget('text')
+        with patch.object(ui, 'run_worker', side_effect=lambda target: target()), \
+                patch.object(app.messagebox, 'askyesno') as ask, patch.object(app.messagebox, 'showinfo') as info:
+            with patch.object(app, 'write_mods_config', side_effect=OSError('failed')), patch.object(app.messagebox, 'showerror') as error:
+                ui.save_button.invoke()
+                ui.update()
+                error.assert_called_once()
+                assert ui.save_button.instate(['!disabled']), 'A failed save remains pending'
+            ui.save_button.invoke()
+            ui.update()
+            ask.assert_not_called()
+            info.assert_not_called()
+            assert ui.save_button.instate(['disabled']) and 'test.bravo' not in app.raw_active_mods(config)
         assert str(ui.missing_subscribe_button['state']) == 'normal', 'Buttons come back after busy work'
         with patch.object(ui, 'run_steam_subscription') as subscribe, patch.object(ui, 'is_steam_subscribed', return_value=False):
             ui.missing_subscribe_button.invoke()

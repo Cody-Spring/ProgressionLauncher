@@ -362,11 +362,13 @@ class ModListView(tk.Frame):
             iid = self._order[index]
             row = self._rows[iid]
             tag = f"row{index}"
-            appearance = (row, iid in selected, width)
+            # Queue updates mutate status in place. Keep its value in the
+            # paint key so the visible icon is invalidated independently.
+            appearance = (row, iid in selected, row.get("status"), width)
             if self._painted.get(index) == appearance:
                 continue
             if (index in self._resize_items and self.columns[-1] == self.stretch
-                    and self._painted[index][:2] == appearance[:2]):
+                    and self._painted[index][:-1] == appearance[:-1]):
                 # Only the trailing title and the right edge can change when the viewport widens.
                 background, title_item, old_title = self._resize_items[index]
                 if background:
@@ -570,6 +572,8 @@ class ModListView(tk.Frame):
 
     def _wheel(self, event):
         delta = event.delta
+        if not delta:
+            return "break"
         if sys.platform == "darwin":
             units = -delta
         else:
